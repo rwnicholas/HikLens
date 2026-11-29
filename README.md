@@ -1,6 +1,6 @@
 # HikLens
 
-**HikLens** is a modern Linux desktop and Steam Deck application built in Python (PySide6) to monitor and play back Hikvision DVR and NVR cameras.
+**HikLens** is a modern Linux desktop, Steam Deck, and Android application to monitor and play back Hikvision DVR and NVR cameras.
 
 ---
 
@@ -156,11 +156,40 @@ The AppImage build downloads and verifies its packaging tools and targets
 Linux systems with glibc 2.36 or newer.
 
 On each push to `main`, [GitHub Actions](./.github/workflows/build-packages.yml)
-builds both packages, automatically generates patch versions starting with
-`v1.0.0`, and creates a GitHub Release with the AppImage and Flatpak bundle
-attached. Download them from the Releases page; the workflow can also be
+builds the Linux AppImage, Flatpak bundle, and Android APK, automatically generates patch versions starting with
+`v1.0.0`, and creates a GitHub Release with all packages attached. Download them from the Releases page; the workflow can also be
 started manually from the Actions tab to build artifacts without publishing a
 release.
+
+## 📱 Android App
+
+A native Android companion app (Kotlin + Jetpack Compose, Android 8.0+ / API 26+) is included in [`android/`](./android/).
+
+### Supported Protocols & Features on Android
+- **HTTP Snapshot (Fast)** *(default)*: Persistent keep-alive HTTP Digest authentication (RFC 2617 with preemptive nonce caching) polling `/ISAPI/Streaming/channels/{ch}01/picture` with selectable target FPS (`5`, `10`, `15`, `30`) and resolution modes (`Auto 1080p Focus / 480p Grid`, `1080p Always`, `480p Fast`).
+- **RTSP (Hardware Decode)**: Native RTSP-over-TCP streaming powered by AndroidX Media3 ExoPlayer using the phone's hardware H.264/H.265 decoder.
+- **Real-Time Motion Detection (AlertStream)**: Connects to `/ISAPI/Event/notification/alertStream`, highlights active motion tiles with a red border and `MOTION` badge, logs events in the Activity sheet, and supports optional **Save Snapshot on Motion**.
+- **Adaptive Grid & Focus View**: Portrait/landscape adaptive camera grid, tap any camera to focus (with pinch-to-zoom on HTTP frames), camera visibility picker, pause/resume, and one-tap JPEG snapshots saved to `Pictures/HikLens/`.
+- *Note*: The proprietary Hikvision HCNetSDK/PlayCtrl encrypted backend is Linux-only because vendor binaries are not redistributed.
+
+### Building & Installing on Your Smartphone
+
+1. Connect your Android smartphone with **USB Debugging** enabled (or transfer the built APK to your phone).
+2. Build the debug APK:
+
+   ```bash
+   cd android
+   ./gradlew assembleDebug
+   ```
+
+   The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
+3. Install directly via `adb`:
+
+   ```bash
+   adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+   Or download the latest `HikLens-v*-android.apk` directly from the GitHub Releases page and open it on your smartphone.
 
 ## ⚙️ DVR Configuration
 

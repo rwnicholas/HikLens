@@ -9,3 +9,9 @@ flatpak-repo/
 .appimage-tools/
 dist/
 *.AppImage
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/.idea/
+*.apk
