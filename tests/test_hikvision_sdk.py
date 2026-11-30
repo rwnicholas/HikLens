@@ -230,6 +230,31 @@ class HikvisionSDKDiscoveryTests(unittest.TestCase):
                 )
             )
 
+    def test_helper_runtime_environment_strips_pyinstaller_bundled_ld_library_path(self):
+        base = {
+            "LD_LIBRARY_PATH": "/app/extra/hiklens/usr/lib/hiklens/_internal:/usr/custom/lib",
+            "LD_LIBRARY_PATH_ORIG": "/usr/custom/lib",
+            "DISPLAY": ":0",
+        }
+        env = hikvision_sdk.helper_runtime_environment(
+            Path("/opt/sdk/lib"),
+            Path("/opt/sdk/lib/HCNetSDKCom"),
+            base_environment=base,
+        )
+        self.assertEqual(
+            env["LD_LIBRARY_PATH"],
+            "/opt/sdk/lib:/opt/sdk/lib/HCNetSDKCom:/usr/custom/lib",
+        )
+        self.assertNotIn("/_internal", env["LD_LIBRARY_PATH"])
+        self.assertNotIn("DISPLAY", env)
+
+        empty_orig = {
+            "LD_LIBRARY_PATH": "/tmp/_MEI12345/_internal",
+            "LD_LIBRARY_PATH_ORIG": "",
+        }
+        clean = hikvision_sdk.clean_host_library_environment(empty_orig)
+        self.assertNotIn("LD_LIBRARY_PATH", clean)
+
     def test_rejects_mismatched_library_architecture(self):
         host = hikvision_sdk._ELF_HOSTS[platform.machine().lower()]
         other = (1, 3) if host[0] == 2 else (2, 62)

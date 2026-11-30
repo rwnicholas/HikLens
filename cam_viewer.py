@@ -63,6 +63,7 @@ from hikvision_sdk import (
     HikvisionRecording,
     HikvisionSDKError,
     build_hikvision_helper,
+    clean_host_library_environment,
     list_hikvision_recordings,
     recording_file_type_label,
 )
@@ -692,6 +693,7 @@ class RTSPCameraPlayer(QThread):
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     bufsize=0,
+                    env=clean_host_library_environment(),
                 )
                 self._proc = proc
             except FileNotFoundError:
@@ -970,6 +972,7 @@ class VideoRecorder(QThread):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=clean_host_library_environment(),
             )
         except FileNotFoundError:
             self.recording_error.emit("FFmpeg was not found. Install FFmpeg to record video.")
@@ -3710,7 +3713,7 @@ class MainWindow(QMainWindow):
             rtsp_url,
         ]
         try:
-            subprocess.Popen(cmd)
+            subprocess.Popen(cmd, env=clean_host_library_environment())
             self.status_bar.showMessage(f"Launched RTSP player for Camera {ch}", 4000)
         except Exception as ex:
             QMessageBox.warning(self, "RTSP Error", f"Failed to launch ffplay:\n{ex}")

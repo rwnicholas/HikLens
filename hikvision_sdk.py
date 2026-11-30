@@ -159,7 +159,7 @@ def _compile_helper_directly(
         "-o",
         str(helper_path),
     ]
-    env = os.environ.copy()
+    env = clean_host_library_environment()
     env["CCACHE_DISABLE"] = "1"
     return subprocess.run(
         command,
@@ -194,6 +194,7 @@ def build_hikvision_helper(
             check=False,
             capture_output=True,
             text=True,
+            env=clean_host_library_environment(),
             timeout=180,
         )
     except FileNotFoundError as exc:
@@ -264,14 +265,45 @@ def _check_elf_architecture(path: Path, expected: tuple[int, int]) -> None:
         )
 
 
+def clean_host_library_environment(
+    base_environment: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Return an environment dictionary without PyInstaller/AppImage bundled library paths."""
+    environment = (
+        os.environ.copy() if base_environment is None else dict(base_environment)
+    )
+    if "LD_LIBRARY_PATH_ORIG" in environment:
+        orig_ld = environment.get("LD_LIBRARY_PATH_ORIG", "").strip()
+        if orig_ld:
+            environment["LD_LIBRARY_PATH"] = orig_ld
+        else:
+            environment.pop("LD_LIBRARY_PATH", None)
+        return environment
+
+    existing = environment.get("LD_LIBRARY_PATH", "").strip()
+    if existing:
+        meipass = getattr(sys, "_MEIPASS", None)
+        filtered = [
+            entry
+            for entry in existing.split(":")
+            if entry
+            and (not meipass or not entry.startswith(str(meipass)))
+            and "/_internal" not in entry
+            and "/app/extra/hiklens" not in entry
+        ]
+        if filtered:
+            environment["LD_LIBRARY_PATH"] = ":".join(filtered)
+        else:
+            environment.pop("LD_LIBRARY_PATH", None)
+    return environment
+
+
 def helper_runtime_environment(
     library_directory: Path | None = None,
     component_directory: Path | None = None,
     base_environment: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    helper_environment = (
-        os.environ.copy() if base_environment is None else dict(base_environment)
-    )
+    helper_environment = clean_host_library_environment(base_environment)
     helper_environment["EGL_PLATFORM"] = "surfaceless"
     helper_environment.pop("DISPLAY", None)
     helper_environment.pop("WAYLAND_DISPLAY", None)
