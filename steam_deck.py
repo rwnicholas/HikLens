@@ -35,6 +35,12 @@ _DMI_PATHS = (
     Path("/sys/devices/virtual/dmi/id/board_name"),
 )
 _STEAM_DECK_PRODUCTS = {"jupiter", "galileo"}
+_DRM_VENDOR_PATHS = (
+    Path("/sys/class/drm/renderD128/device/vendor"),
+    Path("/sys/class/drm/card0/device/vendor"),
+    Path("/sys/class/drm/card1/device/vendor"),
+)
+_AMD_PCI_VENDOR = "0x1002"
 
 # Linux /dev/input/js* event constants
 _JS_EVENT_BUTTON = 0x01
@@ -85,6 +91,33 @@ def is_steam_gaming_mode(env: dict[str, str] | None = None) -> bool:
         return True
     desktop = environment.get("XDG_CURRENT_DESKTOP", "").strip().lower()
     return "gamescope" in desktop
+
+
+def configure_vaapi_environment(
+    env: dict[str, str] | None = None,
+    dmi_paths: tuple[Path, ...] = _DMI_PATHS,
+    drm_vendor_paths: tuple[Path, ...] = _DRM_VENDOR_PATHS,
+    render_device: Path = Path("/dev/dri/renderD128"),
+) -> None:
+    """Set AMD/Steam Deck VA-API defaults only when an AMD GPU or Steam Deck is detected."""
+    environment = os.environ if env is None else env
+    environment.setdefault("VDPAU_DRIVER", "va_gl")
+
+    is_amd_gpu = is_steam_deck_hardware(env=environment, dmi_paths=dmi_paths)
+    if not is_amd_gpu:
+        for vendor_path in drm_vendor_paths:
+            try:
+                vendor = vendor_path.read_text(encoding="utf-8", errors="ignore").strip().lower()
+            except OSError:
+                continue
+            if vendor == _AMD_PCI_VENDOR:
+                is_amd_gpu = True
+                break
+
+    if is_amd_gpu:
+        environment.setdefault("LIBVA_DRIVER_NAME", "radeonsi")
+        if render_device.exists():
+            environment.setdefault("LIBVA_DRI_DEVICE", str(render_device))
 
 
 def trigger_steam_osk(open_fn: Callable[[str], bool] | None = None) -> bool:

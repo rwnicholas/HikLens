@@ -11,12 +11,11 @@ import threading
 import math
 from urllib.parse import quote
 
-# AMD RX 7800 XT — use VAAPI (radeonsi) for hardware-accelerated decode.
-# Do NOT set QT_FFMPEG_NO_HWACCEL; let Qt/FFmpeg pick VAAPI automatically.
-os.environ.setdefault("LIBVA_DRIVER_NAME", "radeonsi")
-os.environ.setdefault("LIBVA_DRI_DEVICE", "/dev/dri/renderD128")
-# Suppress the irrelevant VDPAU (Nvidia-only) probe that Qt prints on startup
-os.environ.setdefault("VDPAU_DRIVER", "va_gl")  # harmless redirect
+from steam_deck import configure_vaapi_environment
+
+# Auto-detect AMD / Steam Deck GPU for VA-API (radeonsi) without forcing
+# LIBVA_DRIVER_NAME=radeonsi on Intel or NVIDIA hosts.
+configure_vaapi_environment()
 
 import time
 import re

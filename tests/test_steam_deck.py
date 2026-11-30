@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from steam_deck import (
     LinuxGamepadReader,
     compute_steam_shortcut_appid,
+    configure_vaapi_environment,
     dump_shortcuts_vdf,
     is_steam_deck_hardware,
     is_steam_gaming_mode,
@@ -63,6 +64,39 @@ class SteamDeckIntegrationTests(unittest.TestCase):
         self.assertTrue(
             is_steam_gaming_mode(env={"XDG_CURRENT_DESKTOP": "gamescope"})
         )
+
+    def test_configure_vaapi_environment_only_sets_radeonsi_on_amd_or_steam_deck(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dmi_file = tmp_path / "product_name"
+            dmi_file.write_text("Standard PC\n", encoding="utf-8")
+            vendor_file = tmp_path / "vendor"
+            render_dev = tmp_path / "renderD128"
+            render_dev.write_text("", encoding="utf-8")
+
+            # Intel GPU (0x8086): should NOT set LIBVA_DRIVER_NAME=radeonsi
+            vendor_file.write_text("0x8086\n", encoding="utf-8")
+            intel_env: dict[str, str] = {}
+            configure_vaapi_environment(
+                env=intel_env,
+                dmi_paths=(dmi_file,),
+                drm_vendor_paths=(vendor_file,),
+                render_device=render_dev,
+            )
+            self.assertNotIn("LIBVA_DRIVER_NAME", intel_env)
+            self.assertEqual(intel_env.get("VDPAU_DRIVER"), "va_gl")
+
+            # AMD GPU (0x1002): should set LIBVA_DRIVER_NAME=radeonsi
+            vendor_file.write_text("0x1002\n", encoding="utf-8")
+            amd_env: dict[str, str] = {}
+            configure_vaapi_environment(
+                env=amd_env,
+                dmi_paths=(dmi_file,),
+                drm_vendor_paths=(vendor_file,),
+                render_device=render_dev,
+            )
+            self.assertEqual(amd_env.get("LIBVA_DRIVER_NAME"), "radeonsi")
+            self.assertEqual(amd_env.get("LIBVA_DRI_DEVICE"), str(render_dev))
 
     def test_binary_shortcuts_vdf_round_trip_and_registration(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -55,8 +55,8 @@ modules:
         filename: hiklens.AppImage
         only-arches:
           - x86_64
-        url: https://github.com/rwnicholas/HikLens/releases/download/v1.0.10/HikLens-v1.0.10-x86_64.AppImage
-        sha256: 213b51b084b4b80ea7f21567f9e29a51a913d945d129454fd1646ac944caa749
+        url: https://github.com/rwnicholas/HikLens/releases/download/v1.0.14/HikLens-v1.0.14-x86_64.AppImage
+        sha256: 8bcb220e954c3b37a97ff82e8b9e41f03ac5988b8753f52acdc1116f17889275
         size: 54307320
       # END MANAGED EXTRA-DATA
       - type: file
