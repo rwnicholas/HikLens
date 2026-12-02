@@ -55,7 +55,7 @@ download_tool() {
 
 download_tool \
     "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage" \
-    "df908b19f1ed1cdafa79508d415aa12d6c56ce4d56d4149aa8c09286718706e5" \
+    "36afdc02a991409fc418c110ecc23b1d0e89b792b437551d64a165c585efb0a1" \
     "$TOOLS_DIR/linuxdeploy-x86_64.AppImage"
 download_tool \
     "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
