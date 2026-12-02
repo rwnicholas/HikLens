@@ -7,8 +7,10 @@ flatpak-build/
 flatpak-repo/
 .appimage-build/
 .appimage-tools/
+.windows-build/
 dist/
 *.AppImage
+*.exe
 android/.gradle/
 android/local.properties
 android/build/

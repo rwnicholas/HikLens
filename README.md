@@ -155,8 +155,18 @@ use embedded vector icons for consistent control rendering across hosts.
 The AppImage build downloads and verifies its packaging tools and targets
 Linux systems with glibc 2.36 or newer.
 
+## Windows (.exe)
+
+Build a standalone 64-bit Windows executable on Windows with Python 3.12+:
+
+```powershell
+./packaging/windows/build-exe.ps1
+```
+
+The output is `dist/HikLens-windows-x64.exe` (pass `-OneDir` for a directory bundle instead of a single-file executable). The executable bundles Python and Qt; install FFmpeg (`ffmpeg` and `ffplay`) on `PATH` for embedded RTSP streaming, MP4 recording, and the separate HQ RTSP player. The optional Hikvision HCNetSDK backend and DVR Recordings Playback remain Linux-only.
+
 On each push to `main`, [GitHub Actions](./.github/workflows/build-packages.yml)
-builds the Linux AppImage, Flatpak bundle, and Android APK, automatically generates patch versions starting with
+builds the Linux AppImage, Flatpak bundle, Windows `.exe`, and Android APK, automatically generates patch versions starting with
 `v1.0.0`, and creates a GitHub Release with all packages attached. Download them from the Releases page; the workflow can also be
 started manually from the Actions tab to build artifacts without publishing a
 release.

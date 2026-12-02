@@ -100,6 +100,8 @@ def configure_vaapi_environment(
     render_device: Path = Path("/dev/dri/renderD128"),
 ) -> None:
     """Set AMD/Steam Deck VA-API defaults only when an AMD GPU or Steam Deck is detected."""
+    if env is None and os.name != "posix":
+        return
     environment = os.environ if env is None else env
     environment.setdefault("VDPAU_DRIVER", "va_gl")
 
@@ -231,6 +233,9 @@ class LinuxGamepadReader(QThread):
         return None
 
     def run(self):
+        if os.name != "posix":
+            return
+
         import select
         import time
 

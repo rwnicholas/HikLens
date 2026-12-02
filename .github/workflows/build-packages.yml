@@ -124,10 +124,42 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  windows:
+    name: Build Windows EXE
+    runs-on: windows-latest
+    needs: version
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Windows EXE
+        shell: pwsh
+        run: ./packaging/windows/build-exe.ps1
+
+      - name: Version Windows EXE
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: Move-Item dist/HikLens-windows-x64.exe "dist/HikLens-$env:VERSION-windows-x64.exe"
+
+      - name: Upload Windows EXE
+        uses: actions/upload-artifact@v7
+        with:
+          name: HikLens-${{ needs.version.outputs.version }}-Windows
+          path: dist/HikLens-${{ needs.version.outputs.version }}-windows-x64.exe
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-24.04
-    needs: [version, appimage, flatpak, android]
+    needs: [version, appimage, flatpak, android, windows]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
@@ -178,6 +210,7 @@ jobs:
             'hikvision-sdk/'
             ':(exclude)hikvision-sdk/README.md'
             'packaging/'
+            ':(exclude)packaging/windows/'
           )
           if [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             changed="$(git diff-tree --no-commit-id --name-only -r "$AFTER" -- "${paths[@]}")"

@@ -192,12 +192,45 @@ class ViewerState:
 
 
 def default_artifact_directory():
-    if os.environ.get("FLATPAK_ID"):
+    if os.environ.get("FLATPAK_ID") or (
+        os.name == "nt" and getattr(sys, "frozen", False)
+    ):
         pictures_dir = QStandardPaths.writableLocation(
             QStandardPaths.PicturesLocation
         )
         return str((Path(pictures_dir) / "HikLens").resolve())
     return str(Path("./snapshots").resolve())
+
+
+def _hidden_subprocess_kwargs(os_name: str | None = None) -> dict:
+    """Return subprocess kwargs that suppress console windows on Windows."""
+    target_os = os.name if os_name is None else os_name
+    if target_os == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+def _build_ffplay_cmd(
+    rtsp_url: str, channel: int, platform_name: str | None = None
+) -> list[str]:
+    """Build the ffplay command for HQ RTSP playback on the current platform."""
+    target_platform = sys.platform if platform_name is None else platform_name
+    cmd = [
+        "ffplay",
+        "-rtsp_transport", "tcp",
+        "-fflags", "nobuffer",
+        "-flags", "low_delay",
+        "-framedrop",
+    ]
+    if target_platform.startswith("linux"):
+        # Use VAAPI hw-decode via codec name (ffplay 9.x API).
+        # The LIBVA_DRI_DEVICE env var (set at startup) points to renderD128.
+        cmd.extend(["-hwaccel", "vaapi", "-vcodec", "h264_vaapi"])
+    cmd.extend([
+        "-window_title", f"Camera {channel} - Hikvision HQ RTSP Stream",
+        rtsp_url,
+    ])
+    return cmd
 
 
 def camera_grid_dimensions(camera_count: int):
@@ -694,6 +727,7 @@ class RTSPCameraPlayer(QThread):
                     stderr=subprocess.PIPE,
                     bufsize=0,
                     env=clean_host_library_environment(),
+                    **_hidden_subprocess_kwargs(),
                 )
                 self._proc = proc
             except FileNotFoundError:
@@ -973,6 +1007,7 @@ class VideoRecorder(QThread):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 env=clean_host_library_environment(),
+                **_hidden_subprocess_kwargs(),
             )
         except FileNotFoundError:
             self.recording_error.emit("FFmpeg was not found. Install FFmpeg to record video.")
@@ -2843,7 +2878,12 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(QLabel(" Engine: "))
         self.combo_backend = QComboBox()
         self.combo_backend.addItem(_make_icon("network"), "HTTP Snapshot (Fast Connect)", "HTTP")
-        self.combo_backend.addItem(_make_icon("stream"), "Embedded RTSP (ffmpeg/VAAPI)", "RTSP")
+        rtsp_label = (
+            "Embedded RTSP (ffmpeg/VAAPI)"
+            if sys.platform.startswith("linux")
+            else "Embedded RTSP (ffmpeg)"
+        )
+        self.combo_backend.addItem(_make_icon("stream"), rtsp_label, "RTSP")
         self.combo_backend.addItem(
             _make_icon("stream"),
             "Hikvision SDK (encrypted stream)",
@@ -3699,21 +3739,13 @@ class MainWindow(QMainWindow):
         )
         rtsp_url = self.config.rtsp_url(ch, stream=1)
 
-        # Launch ffplay. Use VAAPI hw-decode via codec name (ffplay 9.x API).
-        # The LIBVA_DRI_DEVICE env var (set at startup) points to renderD128.
-        cmd = [
-            "ffplay",
-            "-rtsp_transport", "tcp",
-            "-fflags", "nobuffer",
-            "-flags", "low_delay",
-            "-framedrop",
-            "-hwaccel", "vaapi",
-            "-vcodec", "h264_vaapi",
-            "-window_title", f"Camera {ch} - Hikvision HQ RTSP Stream",
-            rtsp_url,
-        ]
+        cmd = _build_ffplay_cmd(rtsp_url, ch)
         try:
-            subprocess.Popen(cmd, env=clean_host_library_environment())
+            subprocess.Popen(
+                cmd,
+                env=clean_host_library_environment(),
+                **_hidden_subprocess_kwargs(),
+            )
             self.status_bar.showMessage(f"Launched RTSP player for Camera {ch}", 4000)
         except Exception as ex:
             QMessageBox.warning(self, "RTSP Error", f"Failed to launch ffplay:\n{ex}")
