@@ -10,6 +10,33 @@ def supports_selectable_fps(backend_mode: str) -> bool:
     return backend_mode in {"RTSP", "HIKVISION"}
 
 
+def supports_play_on_motion(backend_mode: str) -> bool:
+    """Whether a backend supports starting live polling only on motion alerts."""
+    return backend_mode == "HTTP"
+
+
+def should_camera_be_active(
+    channel: int,
+    active_mode: str,
+    selected_channels,
+    recording_channel: int | None,
+    backend_mode: str,
+    play_on_motion: bool,
+    motion_awake_channels,
+) -> bool:
+    """Decide whether a camera worker should actively stream or poll frames."""
+    if channel == recording_channel:
+        return True
+    is_visible = active_mode == str(channel) or (
+        active_mode == "ALL" and channel in selected_channels
+    )
+    if not is_visible:
+        return False
+    if supports_play_on_motion(backend_mode) and play_on_motion:
+        return channel in motion_awake_channels
+    return True
+
+
 class CaptureBackend(Protocol):
     """Worker interface consumed by the camera UI and frame pipeline."""
 

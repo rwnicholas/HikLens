@@ -42,6 +42,7 @@
    - Activity log tracks timestamps of all motion events.
    - Camera connection failures are also recorded in the Activity & Motion Log.
    - Optional **"Save on Motion"** toggle automatically captures full-resolution snapshots upon motion.
+   - Optional **"Play on Motion"** toggle (available in **HTTP Snapshot** mode) keeps each camera idle until a motion alert arrives on AlertStream, then polls live frames for 15 seconds after the last motion event on that camera.
 
 5. **Instant Snapshots & DVR Recordings Playback**:
    - Click the **Snapshot** button (or press `S`) to save uncompressed high-resolution snapshots.

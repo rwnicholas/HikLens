@@ -1,6 +1,11 @@
 import unittest
 
-from capture_backends import create_capture_backend, supports_selectable_fps
+from capture_backends import (
+    create_capture_backend,
+    should_camera_be_active,
+    supports_play_on_motion,
+    supports_selectable_fps,
+)
 
 
 class FakeBackend:
@@ -56,6 +61,84 @@ class CaptureBackendTests(unittest.TestCase):
         self.assertTrue(supports_selectable_fps("RTSP"))
         self.assertTrue(supports_selectable_fps("HIKVISION"))
         self.assertFalse(supports_selectable_fps("HTTP"))
+
+    def test_play_on_motion_is_available_for_http_only(self):
+        self.assertTrue(supports_play_on_motion("HTTP"))
+        self.assertFalse(supports_play_on_motion("RTSP"))
+        self.assertFalse(supports_play_on_motion("HIKVISION"))
+
+    def test_should_camera_be_active_gates_http_polling_on_motion(self):
+        # Idle HTTP cameras stay inactive when Play on Motion is enabled
+        self.assertFalse(
+            should_camera_be_active(
+                channel=1,
+                active_mode="ALL",
+                selected_channels={1, 2},
+                recording_channel=None,
+                backend_mode="HTTP",
+                play_on_motion=True,
+                motion_awake_channels=set(),
+            )
+        )
+        # Motion on channel 1 wakes channel 1, while channel 2 stays idle
+        self.assertTrue(
+            should_camera_be_active(
+                channel=1,
+                active_mode="ALL",
+                selected_channels={1, 2},
+                recording_channel=None,
+                backend_mode="HTTP",
+                play_on_motion=True,
+                motion_awake_channels={1},
+            )
+        )
+        self.assertFalse(
+            should_camera_be_active(
+                channel=2,
+                active_mode="ALL",
+                selected_channels={1, 2},
+                recording_channel=None,
+                backend_mode="HTTP",
+                play_on_motion=True,
+                motion_awake_channels={1},
+            )
+        )
+        # Hidden channel does not poll even if motion occurs on it
+        self.assertFalse(
+            should_camera_be_active(
+                channel=3,
+                active_mode="ALL",
+                selected_channels={1, 2},
+                recording_channel=None,
+                backend_mode="HTTP",
+                play_on_motion=True,
+                motion_awake_channels={3},
+            )
+        )
+        # Active recording overrides motion gating
+        self.assertTrue(
+            should_camera_be_active(
+                channel=2,
+                active_mode="ALL",
+                selected_channels={1, 2},
+                recording_channel=2,
+                backend_mode="HTTP",
+                play_on_motion=True,
+                motion_awake_channels=set(),
+            )
+        )
+        # Non-HTTP backends ignore play_on_motion gating
+        self.assertTrue(
+            should_camera_be_active(
+                channel=1,
+                active_mode="ALL",
+                selected_channels={1, 2},
+                recording_channel=None,
+                backend_mode="RTSP",
+                play_on_motion=True,
+                motion_awake_channels=set(),
+            )
+        )
 
 
 if __name__ == "__main__":

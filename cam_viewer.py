@@ -55,6 +55,8 @@ from PySide6.QtSvg import QSvgRenderer
 from capture_backends import (
     CaptureBackend,
     create_capture_backend,
+    should_camera_be_active,
+    supports_play_on_motion,
     supports_selectable_fps,
 )
 from hikvision_backend import HikvisionCameraPlayer, HikvisionPlaybackPlayer
@@ -188,6 +190,7 @@ class ViewerState:
     visible_channels: list = field(default_factory=list)
     events_visible: bool = True
     auto_save_motion: bool = False
+    play_on_motion: bool = False
     artifact_directory: str = ""
 
 
@@ -366,6 +369,9 @@ def load_viewer_state(
             auto_save_motion=settings.value(
                 "viewer/auto_save_motion", defaults.auto_save_motion, type=bool
             ),
+            play_on_motion=settings.value(
+                "viewer/play_on_motion", defaults.play_on_motion, type=bool
+            ),
             artifact_directory=str(
                 settings.value("viewer/artifact_directory", default_directory)
             ).strip(),
@@ -409,6 +415,7 @@ def save_viewer_state(
     )
     settings.setValue("viewer/events_visible", state.events_visible)
     settings.setValue("viewer/auto_save_motion", state.auto_save_motion)
+    settings.setValue("viewer/play_on_motion", state.play_on_motion)
     settings.setValue("viewer/artifact_directory", state.artifact_directory)
     settings.setValue("viewer/window_geometry", geometry)
     settings.setValue("viewer/splitter_state", splitter_state)
@@ -470,7 +477,8 @@ class CameraWorker(QThread):
     def run(self):
         frames_counted = 0
         last_fps_time = time.time()
-        self.status_changed.emit(self.channel, "Connecting...", False)
+        if self._active:
+            self.status_changed.emit(self.channel, "Connecting...", False)
 
         def sub_worker(sub_id: int):
             nonlocal frames_counted
@@ -2761,6 +2769,8 @@ class MainWindow(QMainWindow):
         self.selected_channels = list(self.viewer_state.visible_channels)
         self.is_paused = False
         self.auto_save_motion = False
+        self._motion_awake_channels: set[int] = set()
+        self._motion_wake_timers: dict[int, QTimer] = {}
         self.gamepad_selected_channel: int | None = (
             self.selected_channels[0] if self.selected_channels else None
         )
@@ -2976,6 +2986,15 @@ class MainWindow(QMainWindow):
         self.chk_auto_motion.setStyleSheet("color: #cbd5e1; margin-left: 6px;")
         toolbar.addWidget(self.chk_auto_motion)
 
+        # Play on motion checkbox (HTTP Snapshot mode only)
+        self.chk_play_on_motion = QCheckBox("Play on Motion")
+        self.chk_play_on_motion.setStyleSheet("color: #cbd5e1; margin-left: 6px;")
+        self.chk_play_on_motion.setToolTip(
+            "In HTTP Snapshot mode, only poll a camera when a motion alert is detected"
+        )
+        self.chk_play_on_motion.toggled.connect(self._on_play_on_motion_toggled)
+        toolbar.addWidget(self.chk_play_on_motion)
+
         toolbar.addSeparator()
 
         # Toggle Event Log Drawer
@@ -3182,6 +3201,10 @@ class MainWindow(QMainWindow):
 
         self.combo_fps.setEnabled(supports_selectable_fps(self.backend_mode))
         self.chk_auto_motion.setChecked(state.auto_save_motion)
+        play_on_motion_blocked = self.chk_play_on_motion.blockSignals(True)
+        self.chk_play_on_motion.setChecked(state.play_on_motion)
+        self.chk_play_on_motion.setEnabled(supports_play_on_motion(self.backend_mode))
+        self.chk_play_on_motion.blockSignals(play_on_motion_blocked)
         self.btn_toggle_log.setChecked(state.events_visible)
         self.log_panel.setVisible(state.events_visible)
         self._update_camera_grid()
@@ -3204,10 +3227,71 @@ class MainWindow(QMainWindow):
                 self, "Window State", "The saved panel layout could not be restored."
             )
 
+    MOTION_PLAY_HOLD_MS = 15000
+
+    def _is_http_play_on_motion_active(self) -> bool:
+        return (
+            supports_play_on_motion(self.backend_mode)
+            and self.chk_play_on_motion.isChecked()
+        )
+
+    def _should_run_alert_worker(self) -> bool:
+        return self.btn_toggle_log.isChecked() or self._is_http_play_on_motion_active()
+
+    def _sync_alert_worker(self):
+        if self._should_run_alert_worker():
+            self._start_alert_worker()
+        else:
+            self._stop_alert_worker()
+
+    def _clear_motion_wake_state(self):
+        for timer in self._motion_wake_timers.values():
+            timer.stop()
+        self._motion_wake_timers.clear()
+        self._motion_awake_channels.clear()
+
+    def _wake_channel_for_motion(self, channel: int):
+        if not self._is_http_play_on_motion_active():
+            return
+        was_awake = channel in self._motion_awake_channels
+        self._motion_awake_channels.add(channel)
+        timer = self._motion_wake_timers.get(channel)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(
+                lambda ch=channel: self._on_motion_wake_timeout(ch)
+            )
+            self._motion_wake_timers[channel] = timer
+        timer.start(self.MOTION_PLAY_HOLD_MS)
+        if not was_awake:
+            self._sync_worker_activity()
+
+    def _on_motion_wake_timeout(self, channel: int):
+        self._motion_awake_channels.discard(channel)
+        self._sync_worker_activity()
+
+    def _on_play_on_motion_toggled(self, checked: bool):
+        if not checked:
+            self._clear_motion_wake_state()
+        self._sync_alert_worker()
+        self._sync_worker_activity()
+        if self._is_http_play_on_motion_active():
+            self.status_bar.showMessage(
+                "HTTP Play on Motion enabled: waiting for motion alerts", 4000
+            )
+        elif supports_play_on_motion(self.backend_mode):
+            self.status_bar.showMessage(
+                "HTTP Play on Motion disabled: resuming continuous polling", 3000
+            )
+
     def _start_threads(self):
         target_fps = self.combo_fps.currentData()
         res_mode = self.combo_quality.currentData()
         self.combo_fps.setEnabled(supports_selectable_fps(self.backend_mode))
+        self.chk_play_on_motion.setEnabled(supports_play_on_motion(self.backend_mode))
+        if not self._is_http_play_on_motion_active():
+            self._clear_motion_wake_state()
 
         # Stop existing workers
         for w in self.workers.values():
@@ -3215,15 +3299,17 @@ class MainWindow(QMainWindow):
         self.workers.clear()
 
         # Start Camera Workers / Players based on selected backend
+        play_on_motion = self.chk_play_on_motion.isChecked()
         for ch in self.config.channels:
             is_focused = (self.active_mode == str(ch))
-            is_active = (
-                ch == self.recording_channel
-                or is_focused
-                or (
-                    self.active_mode == "ALL"
-                    and ch in self.selected_channels
-                )
+            is_active = should_camera_be_active(
+                channel=ch,
+                active_mode=self.active_mode,
+                selected_channels=self.selected_channels,
+                recording_channel=self.recording_channel,
+                backend_mode=self.backend_mode,
+                play_on_motion=play_on_motion,
+                motion_awake_channels=self._motion_awake_channels,
             )
             worker = create_capture_backend(
                 self.backend_mode,
@@ -3236,6 +3322,7 @@ class MainWindow(QMainWindow):
             )
             worker.set_active(is_active)
             worker.set_focused(is_focused)
+            worker.set_paused(self.is_paused)
             worker.set_target_fps(
                 target_fps
                 if supports_selectable_fps(self.backend_mode)
@@ -3248,12 +3335,12 @@ class MainWindow(QMainWindow):
             worker.fps_updated.connect(self._on_worker_fps)
             worker.log_event.connect(self._on_worker_log_event)
             self.workers[ch] = worker
+            if self._is_http_play_on_motion_active() and not is_active:
+                self._on_worker_status(ch, "Waiting for motion...", False)
+                self._on_worker_fps(ch, 0.0)
             worker.start()
 
-        if self.btn_toggle_log.isChecked():
-            self._start_alert_worker()
-        else:
-            self._stop_alert_worker()
+        self._sync_alert_worker()
 
     def _on_backend_changed(self, index: int):
         self.backend_mode = self.combo_backend.itemData(index)
@@ -3320,8 +3407,12 @@ class MainWindow(QMainWindow):
 
     @Slot(int, str)
     def _on_motion_detected(self, channel: int, time_str: str):
-        if not self.btn_toggle_log.isChecked() or self.sender() is not self.alert_worker:
+        if not self._should_run_alert_worker() or self.sender() is not self.alert_worker:
             return
+
+        # Wake HTTP polling for this camera if Play on Motion is enabled
+        if self._is_http_play_on_motion_active():
+            self._wake_channel_for_motion(channel)
 
         # Trigger visual indicator on camera tile
         if channel in self.tiles:
@@ -3364,14 +3455,24 @@ class MainWindow(QMainWindow):
 
     def _sync_worker_activity(self):
         visible_channels = set(self.selected_channels)
+        play_on_motion = self.chk_play_on_motion.isChecked()
+        http_motion_gated = self._is_http_play_on_motion_active()
         for channel, worker in self.workers.items():
             is_focused = self.active_mode == str(channel)
-            worker.set_focused(is_focused)
-            worker.set_active(
-                channel == self.recording_channel
-                or is_focused
-                or (self.active_mode == "ALL" and channel in visible_channels)
+            is_active = should_camera_be_active(
+                channel=channel,
+                active_mode=self.active_mode,
+                selected_channels=visible_channels,
+                recording_channel=self.recording_channel,
+                backend_mode=self.backend_mode,
+                play_on_motion=play_on_motion,
+                motion_awake_channels=self._motion_awake_channels,
             )
+            worker.set_focused(is_focused)
+            worker.set_active(is_active)
+            if http_motion_gated and not is_active:
+                self._on_worker_status(channel, "Waiting for motion...", False)
+                self._on_worker_fps(channel, 0.0)
 
     def switch_mode(self, mode: str):
         self.active_mode = mode
@@ -3543,14 +3644,11 @@ class MainWindow(QMainWindow):
     def _toggle_event_log(self):
         visible = self.btn_toggle_log.isChecked()
         self.log_panel.setVisible(visible)
-        if visible:
-            self._start_alert_worker()
-        else:
-            self._stop_alert_worker()
+        self._sync_alert_worker()
 
     @Slot(str)
     def _on_alert_status(self, text: str):
-        if self.btn_toggle_log.isChecked() and self.sender() is self.alert_worker:
+        if self._should_run_alert_worker() and self.sender() is self.alert_worker:
             self.lbl_status_alert.setText(text)
 
     def _toggle_fullscreen(self):
@@ -3858,6 +3956,7 @@ class MainWindow(QMainWindow):
             visible_channels=list(self.selected_channels),
             events_visible=self.btn_toggle_log.isChecked(),
             auto_save_motion=self.chk_auto_motion.isChecked(),
+            play_on_motion=self.chk_play_on_motion.isChecked(),
             artifact_directory=str(self.snapshot_dir),
         )
         try:
@@ -3872,6 +3971,7 @@ class MainWindow(QMainWindow):
                 self, "Viewer State Error", f"Could not save viewer state:\n{exc}"
             )
 
+        self._clear_motion_wake_state()
         if self.gamepad_reader is not None:
             self.gamepad_reader.stop()
         if self.recorder is not None:
