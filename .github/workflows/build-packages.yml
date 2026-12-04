@@ -2,12 +2,12 @@ name: Build packages
 
 on:
   push:
-    branches:
-      - main
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   version:
@@ -18,7 +18,13 @@ jobs:
     steps:
       - name: Set version
         id: version
-        run: echo "version=v1.0.$((GITHUB_RUN_NUMBER - 1))" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v1.0.$((GITHUB_RUN_NUMBER - 1))"
+          fi
+          echo "version=${TAG}" >> "$GITHUB_OUTPUT"
 
   appimage:
     name: Build AppImage
@@ -104,23 +110,48 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests and build APK
-        working-directory: android
-        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
-
-      - name: Version Android APK
+      - name: Set Android version
         env:
-          VERSION: ${{ needs.version.outputs.version }}
+          FALLBACK_TAG: ${{ needs.version.outputs.version }}
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${FALLBACK_TAG}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          else
+            echo "KEYSTORE_BASE64 not set; release APK will fall back to debug signing."
+          fi
+
+      - name: Run unit tests and build release APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Package Android APK
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk \
-            "dist/HikLens-${VERSION}-android.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk \
+            "dist/HikLens-${RELEASE_TAG}.apk"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v7
         with:
           name: HikLens-${{ needs.version.outputs.version }}-Android
-          path: dist/HikLens-${{ needs.version.outputs.version }}-android.apk
+          path: dist/HikLens-${{ needs.version.outputs.version }}.apk
           if-no-files-found: error
           compression-level: 0
 
@@ -128,7 +159,7 @@ jobs:
     name: Create GitHub Release
     runs-on: ubuntu-24.04
     needs: [version, appimage, flatpak, android]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
@@ -139,26 +170,19 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create release and upload packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $VERSION already exists; skipping duplicate creation."
-            exit 0
-          fi
-          gh release create "$VERSION" release-assets/* \
-            --title "HikLens $VERSION" \
-            --generate-notes \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA"
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: HikLens ${{ needs.version.outputs.version }}
+          draft: false
+          generate_release_notes: true
+          files: release-assets/*
 
   flatpark:
     name: Notify FlatPark
     runs-on: ubuntu-24.04
     needs: [version, release]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'rwnicholas/HikLens'
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'rwnicholas/HikLens'
     continue-on-error: true
     steps:
       - name: Check out source
@@ -179,10 +203,14 @@ jobs:
             ':(exclude)hikvision-sdk/README.md'
             'packaging/'
           )
-          if [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+          BASE="$BEFORE"
+          if [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            BASE="$(git describe --tags --abbrev=0 --match 'v*' "${AFTER}^" 2>/dev/null || true)"
+          fi
+          if [ -z "$BASE" ]; then
             changed="$(git diff-tree --no-commit-id --name-only -r "$AFTER" -- "${paths[@]}")"
           else
-            changed="$(git diff --name-only "$BEFORE" "$AFTER" -- "${paths[@]}")"
+            changed="$(git diff --name-only "$BASE" "$AFTER" -- "${paths[@]}")"
           fi
           if [ -n "$changed" ]; then
             echo "Changed Linux/Flatpak files:"

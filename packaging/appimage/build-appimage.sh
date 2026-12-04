@@ -54,12 +54,12 @@ download_tool() {
 }
 
 download_tool \
-    "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage" \
-    "df908b19f1ed1cdafa79508d415aa12d6c56ce4d56d4149aa8c09286718706e5" \
+    "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage" \
+    "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d" \
     "$TOOLS_DIR/linuxdeploy-x86_64.AppImage"
 download_tool \
-    "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
-    "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03" \
+    "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" \
+    "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" \
     "$TOOLS_DIR/appimagetool-x86_64.AppImage"
 
 rm -rf "$APPDIR" "$BUILD_DIR/build" "$BUILD_DIR/dist"
