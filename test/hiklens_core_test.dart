@@ -92,6 +92,18 @@ void main() {
       expect(auth, contains('qop=auth'));
       expect(auth, contains('nc=00000001'));
       expect(auth, contains('opaque="op123"'));
+
+      // Non-ASCII UTF-8 passwords must not throw ArgumentError.
+      final utf8Auth = DigestHttpClient.buildDigestHeader(
+        challenge: challenge,
+        username: 'admin',
+        password: 'pásswörd🔒',
+        method: 'GET',
+        uri: '/ISAPI/Streaming/channels/101/picture',
+        nc: 2,
+        cnonce: '1b2c3d4e',
+      );
+      expect(utf8Auth, startsWith('Digest '));
     });
 
     test('caches Digest nonce preemptively across subsequent GET requests', () async {
@@ -180,6 +192,71 @@ void main() {
         item.playbackUri,
         'rtsp://admin:p%40ss@192.168.1.99:554/Streaming/tracks/201/?starttime=20261218T081500Z&endtime=20261218T084500Z&name=ch02_001&size=52428800',
       );
+    });
+
+    test('generates valid UUID v4 searchID, paginates MORE pages, and retries without metadataList on HTTP 400',
+        () async {
+      final uuid = IsapiRecordingsService.generateUuidV4();
+      expect(
+        RegExp(r'^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$')
+            .hasMatch(uuid),
+        isTrue,
+      );
+
+      const cfg = DvrConfig(ip: '192.168.1.5', username: 'admin', password: 'pw');
+      expect(
+        () => IsapiRecordingsService.searchRecordings(
+          config: cfg,
+          channel: 1,
+          startTime: DateTime(2026, 12, 18, 12, 0),
+          endTime: DateTime(2026, 12, 18, 11, 0),
+        ),
+        throwsArgumentError,
+      );
+
+      var requestNum = 0;
+      final mockClient = MockClient((req) async {
+        requestNum++;
+        if (requestNum == 1) {
+          // Simulate older firmware rejecting <metadataList> with HTTP 400.
+          expect(req.body, contains('<metadataList>'));
+          return http.Response('Invalid XML', 400);
+        }
+        if (requestNum == 2) {
+          expect(req.body, isNot(contains('<metadataList>')));
+          expect(req.body, contains('<searchResultPosition>0</searchResultPosition>'));
+          return http.Response('''<CMSearchResult>
+  <responseStatusStrg>MORE</responseStatusStrg>
+  <numOfMatches>1</numOfMatches>
+  <matchList>
+    <searchMatchItem>
+      <timeSpan><startTime>2026-12-18T08:00:00Z</startTime><endTime>2026-12-18T08:10:00Z</endTime></timeSpan>
+      <mediaSegmentDescriptor><playbackURI>rtsp://192.168.1.5/Streaming/tracks/101?name=clip1&amp;size=1000</playbackURI></mediaSegmentDescriptor>
+    </searchMatchItem>
+  </matchList>
+</CMSearchResult>''', 200);
+        }
+        expect(req.body, contains('<searchResultPosition>1</searchResultPosition>'));
+        return http.Response('''<CMSearchResult>
+  <responseStatusStrg>OK</responseStatusStrg>
+  <numOfMatches>1</numOfMatches>
+  <matchList>
+    <searchMatchItem>
+      <timeSpan><startTime>2026-12-18T08:10:00Z</startTime><endTime>2026-12-18T08:20:00Z</endTime></timeSpan>
+      <mediaSegmentDescriptor><playbackURI>rtsp://192.168.1.5/Streaming/tracks/101?name=clip2&amp;size=2000</playbackURI></mediaSegmentDescriptor>
+    </searchMatchItem>
+  </matchList>
+</CMSearchResult>''', 200);
+      });
+
+      final all = await IsapiRecordingsService.searchRecordings(
+        config: cfg,
+        channel: 1,
+        startTime: DateTime(2026, 12, 18, 8, 0),
+        endTime: DateTime(2026, 12, 18, 9, 0),
+        innerClient: mockClient,
+      );
+      expect(all.map((e) => e.name).toList(), ['clip1', 'clip2']);
     });
   });
 

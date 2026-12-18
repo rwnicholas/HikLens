@@ -182,17 +182,23 @@ class CameraTile extends StatelessWidget {
               ],
             ),
           ),
-          // Bottom status banner when offline/error over stale image
+          // Bottom status banner when offline/error or connecting in RTSP
           if (!tile.isOnline &&
               !paused &&
-              (tile.jpegBytes != null || tile.sdkImage != null))
+              tile.status.isNotEmpty &&
+              tile.status != 'Idle' &&
+              (engine == VideoEngine.rtsp ||
+                  tile.jpegBytes != null ||
+                  tile.sdkImage != null))
             Positioned(
               left: 6,
               bottom: 6,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                 decoration: BoxDecoration(
-                  color: const Color(0xCC991B1B),
+                  color: tile.status.startsWith('Connecting')
+                      ? const Color(0xCC0B0E14)
+                      : const Color(0xCC991B1B),
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(

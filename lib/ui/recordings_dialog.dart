@@ -56,6 +56,8 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
   final List<StreamSubscription<dynamic>> _rtspSubs = [];
   Duration _rtspPosition = Duration.zero;
   Duration _rtspDuration = Duration.zero;
+  bool _rtspHasFrame = false;
+  bool _isScrubbing = false;
 
   // Optional Linux HCNetSDK playback state
   HikvisionSdkStreamWorker? _sdkWorker;
@@ -140,6 +142,10 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
       setState(() => _statusText = 'Configure your DVR in Settings first.');
       return;
     }
+    if (!_startDate.isBefore(_endDate)) {
+      setState(() => _statusText = 'Start time must be earlier than end time.');
+      return;
+    }
     setState(() {
       _searching = true;
       _statusText =
@@ -205,6 +211,7 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
       _paused = false;
       _rtspPosition = Duration.zero;
       _rtspDuration = Duration.zero;
+      _rtspHasFrame = false;
       _osdTime = rec?.startTime ?? '';
       _statusText = 'Opening RTSP playback…';
     });
@@ -238,7 +245,7 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
 
       _rtspSubs.add(
         player.stream.position.listen((pos) {
-          if (mounted) setState(() => _rtspPosition = pos);
+          if (mounted && !_isScrubbing) setState(() => _rtspPosition = pos);
         }),
       );
       _rtspSubs.add(
@@ -247,9 +254,19 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
         }),
       );
       _rtspSubs.add(
+        player.stream.width.listen((w) {
+          if (mounted && w != null && w > 0 && !_rtspHasFrame) {
+            setState(() => _rtspHasFrame = true);
+          }
+        }),
+      );
+      _rtspSubs.add(
         player.stream.error.listen((err) {
           if (mounted && err.isNotEmpty) {
-            setState(() => _statusText = 'Playback error: $err');
+            setState(() {
+              _rtspHasFrame = false;
+              _statusText = 'Playback error: $err';
+            });
           }
         }),
       );
@@ -263,6 +280,10 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
 
       await player.setRate(_speed);
       await player.open(Media(playbackUrl), play: true);
+      if (_disposed) {
+        await _disposeRtspPlayer();
+        return;
+      }
       if (mounted) {
         setState(() => _statusText = 'Playing (RTSP)');
       }
@@ -459,20 +480,30 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
               itemBuilder: (context, index) {
                 final rec = _recordings[index];
                 final selected = _selectedRecording == rec;
-                return ListTile(
-                  dense: true,
-                  selected: selected,
-                  selectedTileColor: HikColors.blue.withValues(alpha: 0.25),
-                  title: Text(rec.startTime, style: const TextStyle(fontSize: 12)),
-                  subtitle: Text(
-                    '${rec.fileTypeLabel} • ${rec.formattedSize}',
-                    style: const TextStyle(fontSize: 11, color: HikColors.textMuted),
-                  ),
-                  onTap: () => setState(() => _selectedRecording = rec),
-                  onLongPress: () {
+                return GestureDetector(
+                  onDoubleTap: () {
                     setState(() => _selectedRecording = rec);
                     unawaited(_startPlayback());
                   },
+                  child: ListTile(
+                    dense: true,
+                    selected: selected,
+                    selectedTileColor: HikColors.blue.withValues(alpha: 0.25),
+                    title: Text(rec.startTime, style: const TextStyle(fontSize: 12)),
+                    subtitle: Text(
+                      '${rec.fileTypeLabel} • ${rec.formattedSize}',
+                      style: const TextStyle(fontSize: 11, color: HikColors.textMuted),
+                    ),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.play_arrow, size: 18, color: HikColors.sky),
+                      tooltip: 'Play segment',
+                      onPressed: () {
+                        setState(() => _selectedRecording = rec);
+                        unawaited(_startPlayback());
+                      },
+                    ),
+                    onTap: () => setState(() => _selectedRecording = rec),
+                  ),
                 );
               },
             ),
@@ -499,16 +530,29 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                     fill: Colors.black,
                   )
                 else if (_sdkFrame != null)
-                  RawImage(image: _sdkFrame, fit: BoxFit.contain)
-                else
+                  RawImage(image: _sdkFrame, fit: BoxFit.contain),
+                if ((_rtspVideoController == null && _sdkFrame == null) ||
+                    (_rtspVideoController != null && !_rtspHasFrame) ||
+                    _statusText.startsWith('Playback error') ||
+                    _statusText == 'Playback finished.')
                   Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
+                    child: Container(
+                      margin: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xCC0B0E14),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
                       child: Text(
                         _statusText,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: HikColors.textSecondary,
+                        style: TextStyle(
+                          color: _statusText.startsWith('Playback error')
+                              ? HikColors.red
+                              : HikColors.textSecondary,
                           fontSize: 13,
                         ),
                       ),
@@ -554,6 +598,9 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                 value: sliderValue,
                 min: 0,
                 max: sliderMax,
+                onChangeStart: _isPlaying
+                    ? (_) => setState(() => _isScrubbing = true)
+                    : null,
                 onChanged: _isPlaying
                     ? (v) {
                         if (_sdkWorker != null) {
@@ -565,6 +612,7 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                     : null,
                 onChangeEnd: _isPlaying
                     ? (v) {
+                        setState(() => _isScrubbing = false);
                         if (_rtspPlayer != null) {
                           unawaited(_rtspPlayer!.seek(Duration(seconds: v.round())));
                         } else if (_sdkWorker != null) {

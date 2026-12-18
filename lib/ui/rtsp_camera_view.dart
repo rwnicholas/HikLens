@@ -94,6 +94,8 @@ class _RtspCameraViewState extends State<RtspCameraView> {
       // Low-latency RTSP-over-TCP mpv properties (FFmpeg 5/6/7/8+ safe).
       final platform = player.platform;
       if (platform is NativePlayer) {
+        await _setMpvPropertySafe(platform, 'aid', 'no');
+        await _setMpvPropertySafe(platform, 'sid', 'no');
         await _setMpvPropertySafe(platform, 'rtsp-transport', 'tcp');
         await _setMpvPropertySafe(platform, 'network-timeout', '15');
         await _setMpvPropertySafe(platform, 'profile', 'low-latency');

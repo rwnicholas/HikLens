@@ -22,10 +22,12 @@ class MediaKitVideoRecorder {
   String? _workingPath;
   String? _fileName;
   int? _channel;
+  bool _starting = false;
   bool _stopping = false;
+  bool _usedOverrideDir = false;
   String? _lastDiagnostic;
 
-  bool get isRecording => _player != null && !_stopping;
+  bool get isRecording => (_starting || _player != null) && !_stopping;
   int? get recordingChannel => _channel;
   String? get lastDiagnostic => _lastDiagnostic;
 
@@ -38,89 +40,108 @@ class MediaKitVideoRecorder {
       throw StateError('A recording is already in progress.');
     }
 
-    final fileName = _buildFileName(channel);
-    final workingPath = await _resolveWorkingPath(
-      fileName,
-      overrideOutputDirectory: overrideOutputDirectory,
-    );
-
-    final player = Player(
-      configuration: const PlayerConfiguration(
-        bufferSize: 4 * 1024 * 1024,
-        muted: true,
-        logLevel: MPVLogLevel.warn,
-      ),
-    );
-
-    final platform = player.platform;
-    if (platform is! NativePlayer) {
-      await player.dispose();
-      throw UnsupportedError(
-        'libmpv native stream recording is not available on this platform.',
-      );
-    }
-
-    Future<void> setProp(String k, String v) async {
-      try {
-        await platform.setProperty(k, v);
-      } catch (_) {}
-    }
-
-    // CRITICAL:
-    // 1. media_kit defaults headless Players (no VideoController) to `vid=no`,
-    //    which discards all video packets before `stream-record` sees them.
-    //    Explicitly set `vid=auto` so video packets are demuxed & recorded.
-    // 2. Hikvision DVRs stream G.711 PCM (alaw/ulaw) audio, which causes
-    //    libavformat's MP4 muxer to abort silently with a 0-byte file.
-    //    Explicitly disable audio (`aid=no`) & subtitles (`sid=no`) so H.264/
-    //    H.265 video muxes cleanly into standard `.mp4`.
-    await setProp('vid', 'auto');
-    await setProp('aid', 'no');
-    await setProp('sid', 'no');
-    await setProp('vo', 'null');
-    await setProp('ao', 'null');
-    await setProp('rtsp-transport', 'tcp');
-    await setProp('network-timeout', '15');
-    await setProp('cache', 'no');
-    await setProp('stream-record', workingPath);
-
-    _player = player;
-    _workingPath = workingPath;
-    _fileName = fileName;
+    _starting = true;
     _channel = channel;
-    _stopping = false;
+    _usedOverrideDir =
+        overrideOutputDirectory != null && overrideOutputDirectory.isNotEmpty;
     _lastDiagnostic = null;
 
-    _logSub = player.stream.log.listen((entry) {
-      if (_stopping || !identical(_player, player)) return;
-      final text = entry.text.trim();
-      if (text.isEmpty) return;
-      if (entry.level == 'error' ||
-          entry.level == 'fatal' ||
-          (entry.prefix == 'recorder' && !text.contains('experimental feature'))) {
-        _lastDiagnostic = '${entry.prefix}: $text';
+    Player? player;
+    try {
+      final fileName = _buildFileName(channel);
+      final workingPath = await _resolveWorkingPath(
+        fileName,
+        overrideOutputDirectory: overrideOutputDirectory,
+      );
+
+      player = Player(
+        configuration: const PlayerConfiguration(
+          bufferSize: 4 * 1024 * 1024,
+          muted: true,
+          logLevel: MPVLogLevel.warn,
+        ),
+      );
+
+      final platform = player.platform;
+      if (platform is! NativePlayer) {
+        await player.dispose();
+        player = null;
+        throw UnsupportedError(
+          'libmpv native stream recording is not available on this platform.',
+        );
       }
-    });
 
-    _errorSub = player.stream.error.listen((err) {
-      if (_stopping || err.isEmpty || !identical(_player, player)) return;
-      _lastDiagnostic = err;
-      final ch = _channel;
-      unawaited(stop(discardOnEmpty: true));
-      onUnexpectedExit?.call(ch, err);
-    });
+      Future<void> setProp(String k, String v) async {
+        try {
+          await platform.setProperty(k, v);
+        } catch (_) {}
+      }
 
-    _completedSub = player.stream.completed.listen((completed) {
-      if (_stopping || !completed || !identical(_player, player)) return;
-      final ch = _channel;
-      unawaited(stop());
-      onUnexpectedExit?.call(ch, 'RTSP stream ended');
-    });
+      // CRITICAL:
+      // 1. media_kit defaults headless Players (no VideoController) to `vid=no`,
+      //    which discards all video packets before `stream-record` sees them.
+      //    Explicitly set `vid=auto` so video packets are demuxed & recorded.
+      // 2. Hikvision DVRs stream G.711 PCM (alaw/ulaw) audio, which causes
+      //    libavformat's MP4 muxer to abort silently with a 0-byte file.
+      //    Explicitly disable audio (`aid=no`) & subtitles (`sid=no`) so H.264/
+      //    H.265 video muxes cleanly into standard `.mp4`.
+      await setProp('vid', 'auto');
+      await setProp('aid', 'no');
+      await setProp('sid', 'no');
+      await setProp('vo', 'null');
+      await setProp('ao', 'null');
+      await setProp('rtsp-transport', 'tcp');
+      await setProp('network-timeout', '15');
+      await setProp('cache', 'no');
+      await setProp('stream-record', workingPath);
 
-    await player.open(Media(rtspUrl), play: true);
-    return (Platform.isAndroid && overrideOutputDirectory == null)
-        ? 'Movies/HikLens/$fileName'
-        : workingPath;
+      final activePlayer = player;
+      _player = activePlayer;
+      _workingPath = workingPath;
+      _fileName = fileName;
+      _stopping = false;
+
+      _logSub = activePlayer.stream.log.listen((entry) {
+        if (_stopping || !identical(_player, activePlayer)) return;
+        final text = entry.text.trim();
+        if (text.isEmpty) return;
+        if (entry.level == 'error' ||
+            entry.level == 'fatal' ||
+            (entry.prefix == 'recorder' && !text.contains('experimental feature'))) {
+          _lastDiagnostic = '${entry.prefix}: $text';
+        }
+      });
+
+      _errorSub = activePlayer.stream.error.listen((err) {
+        if (_stopping || err.isEmpty || !identical(_player, activePlayer)) return;
+        _lastDiagnostic = err;
+        final ch = _channel;
+        unawaited(stop(discardOnEmpty: true));
+        onUnexpectedExit?.call(ch, err);
+      });
+
+      _completedSub = activePlayer.stream.completed.listen((completed) {
+        if (_stopping || !completed || !identical(_player, activePlayer)) return;
+        final ch = _channel;
+        unawaited(stop());
+        onUnexpectedExit?.call(ch, 'RTSP stream ended');
+      });
+
+      await activePlayer.open(Media(rtspUrl), play: true);
+      _starting = false;
+      return (Platform.isAndroid && !_usedOverrideDir)
+          ? 'Movies/HikLens/$fileName'
+          : workingPath;
+    } catch (_) {
+      _starting = false;
+      if (_player != null) {
+        await stop(discardOnEmpty: true);
+      } else {
+        _channel = null;
+        await player?.dispose();
+      }
+      rethrow;
+    }
   }
 
   Future<String?> stop({bool discardOnEmpty = false}) async {
@@ -169,7 +190,7 @@ class MediaKitVideoRecorder {
       return null;
     }
 
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid && !_usedOverrideDir) {
       try {
         final saved = await SnapshotSaver.saveVideoFile(
           fileName: fileName,

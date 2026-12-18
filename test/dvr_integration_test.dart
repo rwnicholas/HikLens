@@ -6,7 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hiklens/models/dvr_config.dart';
 import 'package:hiklens/services/isapi_recordings_service.dart';
 import 'package:hiklens/services/settings_repository.dart';
+import 'package:hiklens/services/video_recorder.dart';
 import 'package:hiklens/state/hiklens_controller.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -208,5 +210,70 @@ void main() {
     expect(savedSnapshots.first.readAsBytesSync(), jpegBytes);
 
     controller.dispose();
+  });
+
+  test('MediaKitVideoRecorder records a valid non-empty MP4 from H.264 + pcm_alaw stream',
+      () async {
+    if (!Platform.isLinux) return;
+    // Only execute when both ffmpeg and libmpv are available on the test host.
+    final ffmpegCheck = await Process.run('which', ['ffmpeg']);
+    if (ffmpegCheck.exitCode != 0) return;
+    final ldCheck = await Process.run('ldconfig', ['-p']);
+    if (!ldCheck.stdout.toString().contains('libmpv.so.2')) return;
+
+    final tempDir = await Directory.systemTemp.createTemp('hiklens_rec_e2e_');
+    addTearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final srcStream = p.join(tempDir.path, 'hik_sim.ts');
+    final gen = await Process.run('ffmpeg', [
+      '-y',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc=duration=4:size=640x360:rate=15',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=4',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-g',
+      '15',
+      '-c:a',
+      'pcm_alaw',
+      '-ar',
+      '8000',
+      '-ac',
+      '1',
+      '-f',
+      'mpegts',
+      srcStream,
+    ]);
+    expect(gen.exitCode, 0, reason: gen.stderr.toString());
+
+    MediaKit.ensureInitialized();
+    final recorder = MediaKitVideoRecorder();
+    await recorder.startRtspRecording(
+      channel: 1,
+      rtspUrl: srcStream,
+      overrideOutputDirectory: tempDir.path,
+    );
+    expect(recorder.isRecording, isTrue);
+
+    await Future<void>.delayed(const Duration(seconds: 2));
+    final savedPath = await recorder.stop();
+    expect(recorder.isRecording, isFalse);
+    expect(savedPath, isNotNull, reason: 'diag=${recorder.lastDiagnostic}');
+    final mp4 = File(savedPath!);
+    expect(mp4.existsSync(), isTrue);
+    expect(mp4.lengthSync(), greaterThan(5000));
   });
 }

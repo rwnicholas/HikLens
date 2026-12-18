@@ -229,7 +229,7 @@ class DigestHttpClient {
     final algoUpper = challenge.algorithm.toUpperCase();
     final useSha256 = algoUpper.startsWith('SHA-256');
     String hashFn(String input) {
-      final bytes = latin1.encode(input);
+      final bytes = utf8.encode(input);
       return (useSha256 ? sha256.convert(bytes) : md5.convert(bytes)).toString();
     }
 

@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:http/http.dart' as http;
 
 import '../models/dvr_config.dart';
@@ -11,6 +13,7 @@ class IsapiRecordingsService {
     r'<searchMatchItem\b[^>]*>([\s\S]*?)</searchMatchItem>',
     caseSensitive: false,
   );
+  static final Random _random = Random.secure();
 
   static String _tagValue(String xml, String tag) {
     final re = RegExp(
@@ -30,6 +33,17 @@ class IsapiRecordingsService {
         .replaceAll('&apos;', "'");
   }
 
+  /// Generates a valid RFC 4122 v4 UUID required by strict Hikvision ISAPI firmware.
+  static String generateUuidV4() {
+    final bytes = List<int>.generate(16, (_) => _random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0F) | 0x40;
+    bytes[8] = (bytes[8] & 0x3F) | 0x80;
+    String hex(int b) => b.toRadixString(16).padLeft(2, '0').toUpperCase();
+    final h = bytes.map(hex).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-'
+        '${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20, 32)}';
+  }
+
   static String formatIsapiUtcTime(DateTime dt) {
     String two(int n) => n.toString().padLeft(2, '0');
     return '${dt.year}-${two(dt.month)}-${two(dt.day)}T'
@@ -46,14 +60,22 @@ class IsapiRecordingsService {
     required int channel,
     required DateTime startTime,
     required DateTime endTime,
-    int maxResults = 100,
+    String? searchId,
+    int maxResults = 40,
     int searchResultPosition = 0,
+    bool includeMetadataList = true,
   }) {
     final trackId = '${channel}01';
-    final searchId = 'hiklens-$channel-${startTime.millisecondsSinceEpoch}';
+    final id = searchId ?? generateUuidV4();
+    final metadataBlock = includeMetadataList
+        ? '''
+  <metadataList>
+    <metadataDescriptor>//recordType.meta.std-cgi.com</metadataDescriptor>
+  </metadataList>'''
+        : '';
     return '''<?xml version="1.0" encoding="utf-8"?>
 <CMSearchDescription>
-  <searchID>$searchId</searchID>
+  <searchID>$id</searchID>
   <trackIDList>
     <trackID>$trackId</trackID>
   </trackIDList>
@@ -64,10 +86,7 @@ class IsapiRecordingsService {
     </timeSpan>
   </timeSpanList>
   <maxResults>$maxResults</maxResults>
-  <searchResultPosition>$searchResultPosition</searchResultPosition>
-  <metadataList>
-    <metadataDescriptor>//recordType.meta.std-cgi.com</metadataDescriptor>
-  </metadataList>
+  <searchResultPosition>$searchResultPosition</searchResultPosition>$metadataBlock
 </CMSearchDescription>''';
   }
 
@@ -168,8 +187,13 @@ class IsapiRecordingsService {
     required int channel,
     required DateTime startTime,
     required DateTime endTime,
+    int maxPages = 5,
     http.Client? innerClient,
   }) async {
+    if (!startTime.isBefore(endTime)) {
+      throw ArgumentError('Start time must be earlier than end time.');
+    }
+
     final client = DigestHttpClient(
       username: config.username,
       password: config.password,
@@ -179,27 +203,68 @@ class IsapiRecordingsService {
       final uri = Uri.parse(
         'http://${config.formattedHost}:${config.httpPort}/ISAPI/ContentMgmt/search',
       );
-      final body = buildSearchRequestXml(
-        channel: channel,
-        startTime: startTime,
-        endTime: endTime,
-      );
-      final response = await client.post(
-        uri,
-        body: body,
-        timeout: const Duration(seconds: 20),
-      );
-      if (response.statusCode != 200) {
-        throw Exception(
-          'ISAPI recording search failed (HTTP ${response.statusCode}). '
-          'Check DVR credentials and ISAPI permissions.',
+      final searchId = generateUuidV4();
+      final allResults = <HikvisionRecording>[];
+      var position = 0;
+      var includeMetadata = true;
+
+      for (var page = 0; page < maxPages; page++) {
+        var body = buildSearchRequestXml(
+          channel: channel,
+          startTime: startTime,
+          endTime: endTime,
+          searchId: searchId,
+          searchResultPosition: position,
+          includeMetadataList: includeMetadata,
         );
+        var response = await client.post(
+          uri,
+          body: body,
+          timeout: const Duration(seconds: 20),
+        );
+
+        // Retry once without <metadataList> for older firmware returning HTTP 400.
+        if (response.statusCode == 400 && includeMetadata && page == 0) {
+          includeMetadata = false;
+          body = buildSearchRequestXml(
+            channel: channel,
+            startTime: startTime,
+            endTime: endTime,
+            searchId: searchId,
+            searchResultPosition: position,
+            includeMetadataList: false,
+          );
+          response = await client.post(
+            uri,
+            body: body,
+            timeout: const Duration(seconds: 20),
+          );
+        }
+
+        if (response.statusCode != 200) {
+          throw Exception(
+            'ISAPI recording search failed (HTTP ${response.statusCode}). '
+            'Check DVR credentials and ISAPI permissions.',
+          );
+        }
+
+        final pageItems = parseSearchResponseXml(
+          response.body,
+          config: config,
+          channel: channel,
+        );
+        allResults.addAll(pageItems);
+
+        final statusStr = _tagValue(response.body, 'responseStatusStrg').toUpperCase();
+        final numMatches = int.tryParse(_tagValue(response.body, 'numOfMatches')) ??
+            pageItems.length;
+        if (statusStr != 'MORE' || pageItems.isEmpty || numMatches <= 0) {
+          break;
+        }
+        position += numMatches;
       }
-      return parseSearchResponseXml(
-        response.body,
-        config: config,
-        channel: channel,
-      );
+
+      return allResults;
     } finally {
       client.close();
     }
