@@ -7,8 +7,8 @@ import 'package:hiklens/services/alert_stream_client.dart';
 import 'package:hiklens/services/cancellable_delay.dart';
 import 'package:hiklens/services/digest_http_client.dart';
 import 'package:hiklens/services/http_snapshot_worker.dart';
+import 'package:hiklens/services/isapi_recordings_service.dart';
 import 'package:hiklens/services/settings_repository.dart';
-import 'package:hiklens/services/steam_deck_service.dart';
 import 'package:hiklens/services/video_recorder.dart';
 import 'package:hiklens/state/hiklens_controller.dart';
 import 'package:http/http.dart' as http;
@@ -120,12 +120,66 @@ void main() {
       final uri = Uri.parse('http://192.168.1.10/ISAPI/Streaming/channels/101/picture');
       final res1 = await client.get(uri);
       expect(res1.statusCode, 200);
-      expect(callCount, 2); // 401 challenge + authenticated retry
+      expect(callCount, 2);
 
       final res2 = await client.get(uri);
       expect(res2.statusCode, 200);
-      expect(callCount, 3); // preemptive auth, no second 401!
+      expect(callCount, 3);
       client.close();
+    });
+  });
+
+  group('IsapiRecordingsService (Cross-platform recordings)', () {
+    test('builds CMSearchDescription XML and parses CMSearchResult playback URIs', () {
+      const cfg = DvrConfig(
+        ip: '192.168.1.99',
+        httpPort: 80,
+        rtspPort: 554,
+        username: 'admin',
+        password: 'p@ss',
+      );
+      final xmlReq = IsapiRecordingsService.buildSearchRequestXml(
+        channel: 2,
+        startTime: DateTime(2026, 12, 18, 8, 0, 0),
+        endTime: DateTime(2026, 12, 18, 9, 0, 0),
+      );
+      expect(xmlReq, contains('<trackID>201</trackID>'));
+      expect(xmlReq, contains('<startTime>2026-12-18T08:00:00Z</startTime>'));
+
+      const xmlResp = '''<?xml version="1.0" encoding="UTF-8"?>
+<CMSearchResult>
+  <matchList>
+    <searchMatchItem>
+      <trackID>201</trackID>
+      <timeSpan>
+        <startTime>2026-12-18T08:15:00Z</startTime>
+        <endTime>2026-12-18T08:45:00Z</endTime>
+      </timeSpan>
+      <mediaSegmentDescriptor>
+        <playbackURI>rtsp://192.168.1.99/Streaming/tracks/201/?starttime=20261218T081500Z&amp;endtime=20261218T084500Z&amp;name=ch02_001&amp;size=52428800</playbackURI>
+      </mediaSegmentDescriptor>
+      <metadataMatches>
+        <metadataDescriptor>recordType.meta.hikvision.com/motion</metadataDescriptor>
+      </metadataMatches>
+    </searchMatchItem>
+  </matchList>
+</CMSearchResult>''';
+
+      final items = IsapiRecordingsService.parseSearchResponseXml(
+        xmlResp,
+        config: cfg,
+        channel: 2,
+      );
+      expect(items, hasLength(1));
+      final item = items.first;
+      expect(item.name, 'ch02_001');
+      expect(item.fileTypeLabel, 'Motion');
+      expect(item.formattedSize, '50.0 MB');
+      expect(item.source, RecordingSource.isapi);
+      expect(
+        item.playbackUri,
+        'rtsp://admin:p%40ss@192.168.1.99:554/Streaming/tracks/201/?starttime=20261218T081500Z&endtime=20261218T084500Z&name=ch02_001&size=52428800',
+      );
     });
   });
 
@@ -147,72 +201,17 @@ void main() {
     });
 
     test('parses SOF0 JPEG image dimensions without decoding pixels', () {
-      // Minimal JPEG SOI + SOF0 marker with 1920x1080 dimensions
       final syntheticJpeg = Uint8List.fromList([
-        0xFF, 0xD8, // SOI
-        0xFF, 0xC0, // SOF0
-        0x00, 0x11, // length = 17
-        0x08, // precision
-        0x04, 0x38, // height = 1080
-        0x07, 0x80, // width = 1920
+        0xFF, 0xD8,
+        0xFF, 0xC0,
+        0x00, 0x11,
+        0x08,
+        0x04, 0x38, // 1080
+        0x07, 0x80, // 1920
         0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
-        0xFF, 0xD9, // EOI
+        0xFF, 0xD9,
       ]);
       expect(HttpSnapshotWorker.parseJpegDimensions(syntheticJpeg), (1920, 1080));
-    });
-  });
-
-  group('SteamDeckService & Gamepad decoding', () {
-    test('round-trips Steam binary shortcuts.vdf', () {
-      final original = <Map<String, Object>>[
-        {
-          'appid': SteamDeckService.computeSteamShortcutAppId('"/usr/bin/hiklens"', 'HikLens'),
-          'AppName': 'HikLens',
-          'Exe': '"/usr/bin/hiklens"',
-          'StartDir': '"/usr/bin"',
-          'LaunchOptions': '--steam-deck',
-          'IsHidden': 0,
-          'tags': <String, Object>{'0': 'Security', '1': 'CCTV'},
-        },
-      ];
-      final encoded = SteamDeckService.dumpShortcutsVdf(original);
-      final decoded = SteamDeckService.parseShortcutsVdf(encoded);
-      expect(decoded, hasLength(1));
-      expect(decoded.first['AppName'], 'HikLens');
-      expect(decoded.first['LaunchOptions'], '--steam-deck');
-      expect((decoded.first['tags'] as Map)['0'], 'Security');
-    });
-
-    test('detects Steam Deck & Gaming Mode from environment overrides', () {
-      expect(
-        SteamDeckService.isSteamDeckHardware(env: {'SteamDeck': '1'}),
-        isTrue,
-      );
-      expect(
-        SteamDeckService.isSteamGamingMode(env: {'STEAM_GAMEPADUI': '1'}),
-        isTrue,
-      );
-      expect(
-        SteamDeckService.isSteamGamingMode(env: {'HIKVISION_STEAM_GAMING_MODE': '0'}),
-        isFalse,
-      );
-    });
-
-    test('decodes Linux js_event button and D-pad packets', () {
-      final reader = LinuxGamepadReader(onAction: (_) {}, onConnected: (_) {});
-      Uint8List makeEvent(int value, int type, int number) {
-        final bd = ByteData(8)
-          ..setUint32(0, 100, Endian.little)
-          ..setInt16(4, value, Endian.little)
-          ..setUint8(6, type)
-          ..setUint8(7, number);
-        return bd.buffer.asUint8List();
-      }
-
-      expect(reader.decodeEvent(makeEvent(1, 0x01, 0)), 'activate');
-      expect(reader.decodeEvent(makeEvent(1, 0x01, 2)), 'snapshot');
-      expect(reader.decodeEvent(makeEvent(-32767, 0x02, 6)), 'dpad_left');
-      expect(reader.decodeEvent(makeEvent(0, 0x02, 6)), isNull);
     });
   });
 
@@ -273,6 +272,7 @@ void main() {
       expect(rec.fileTypeLabel, 'Motion');
       expect(rec.formattedSize, '10.0 MB');
       expect(rec.locked, isTrue);
+      expect(rec.source, RecordingSource.sdk);
     });
   });
 
@@ -335,14 +335,11 @@ void main() {
       expect(stripped['LD_LIBRARY_PATH'], '/usr/local/lib');
     });
 
-    test('HikLensController navigation, pause, foregrounding, and safe post-dispose', () async {
+    test('HikLensController navigation, pause, fullscreen, foregrounding, and safe post-dispose',
+        () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
-      final ctrl = HikLensController(
-        SettingsRepository(prefs),
-        steamDeckModeOverride: false,
-        enableGamepadReader: false,
-      );
+      final ctrl = HikLensController(SettingsRepository(prefs));
 
       expect(ctrl.selectedGridChannel, 1);
       ctrl.moveGridSelection(0, 1, columns: 2);
@@ -350,7 +347,7 @@ void main() {
       ctrl.moveGridSelection(1, 0, columns: 2);
       expect(ctrl.selectedGridChannel, 4);
 
-      ctrl.handleGamepadAction('activate', gridColumns: 2);
+      ctrl.handleNavigationAction('activate', gridColumns: 2);
       expect(ctrl.focusedChannel, 4);
 
       ctrl.stepFocusedChannel(1);
@@ -367,11 +364,15 @@ void main() {
       ctrl.onAppForegroundChanged(true);
       expect(ctrl.effectivePaused, isFalse);
 
-      ctrl.handleGamepadAction('back', gridColumns: 2);
+      await ctrl.toggleFullscreen();
+      expect(ctrl.isFullscreen, isTrue);
+      await ctrl.exitFullscreenIfActive();
+      expect(ctrl.isFullscreen, isFalse);
+
+      ctrl.handleNavigationAction('back', gridColumns: 2);
       expect(ctrl.focusedChannel, isNull);
 
       ctrl.dispose();
-      // Calling callbacks after dispose must not throw.
       ctrl.updateRtspTileStatus(1, status: 'Online', isOnline: true);
       ctrl.appendLog(1, 'info', 'ignored after dispose');
     });

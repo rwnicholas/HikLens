@@ -25,7 +25,6 @@ class SettingsRepository {
   static const _keyVisibleChannels = 'viewer/visible_channels';
   static const _keyEventsVisible = 'viewer/events_visible';
   static const _keyAutoSaveMotion = 'viewer/auto_save_motion';
-  static const _keyArtifactDir = 'viewer/artifact_directory';
 
   DvrConfig loadDvrConfig() {
     final env = Platform.environment;
@@ -102,7 +101,6 @@ class SettingsRepository {
       visibleChannels: visibleChannels,
       eventsVisible: _prefs.getBool(_keyEventsVisible) ?? true,
       autoSaveOnMotion: _prefs.getBool(_keyAutoSaveMotion) ?? false,
-      artifactDirectory: (_prefs.getString(_keyArtifactDir) ?? '').trim(),
     );
   }
 
@@ -113,6 +111,5 @@ class SettingsRepository {
     await _prefs.setString(_keyVisibleChannels, settings.visibleChannels.join(','));
     await _prefs.setBool(_keyEventsVisible, settings.eventsVisible);
     await _prefs.setBool(_keyAutoSaveMotion, settings.autoSaveOnMotion);
-    await _prefs.setString(_keyArtifactDir, settings.artifactDirectory.trim());
   }
 }

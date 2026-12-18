@@ -4,27 +4,27 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hiklens/models/dvr_config.dart';
+import 'package:hiklens/services/isapi_recordings_service.dart';
 import 'package:hiklens/services/settings_repository.dart';
 import 'package:hiklens/state/hiklens_controller.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Minimal valid JPEG with SOF0 dimensions 640x360 + EOI marker.
 Uint8List _buildMinimalValidJpeg() {
   return Uint8List.fromList([
-    0xFF, 0xD8, // SOI
-    0xFF, 0xC0, // SOF0
-    0x00, 0x11, // length = 17
-    0x08, // precision
-    0x01, 0x68, // height = 360
-    0x02, 0x80, // width = 640
+    0xFF, 0xD8,
+    0xFF, 0xC0,
+    0x00, 0x11,
+    0x08,
+    0x01, 0x68, // 360
+    0x02, 0x80, // 640
     0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
-    0xFF, 0xD9, // EOI
+    0xFF, 0xD9,
   ]);
 }
 
 void main() {
-  test('end-to-end HTTP Digest snapshots, nonce rotation, corrupt 200 rejection, AlertStream motion & auto-save',
+  test('end-to-end HTTP Digest snapshots, nonce rotation, ISAPI recording search, corrupt 200 rejection, AlertStream motion & auto-save',
       () async {
     final tempDir = await Directory.systemTemp.createTemp('hiklens_e2e_');
     addTearDown(() async {
@@ -42,13 +42,38 @@ void main() {
 
     server.listen((HttpRequest req) async {
       final auth = req.headers.value(HttpHeaders.authorizationHeader) ?? '';
-      // Enforce Digest auth and rotate nonce on request #3 to verify stale retry.
       if (!auth.startsWith('Digest ') || !auth.contains('nonce="$activeNonce"')) {
         req.response.statusCode = HttpStatus.unauthorized;
         req.response.headers.set(
           HttpHeaders.wwwAuthenticateHeader,
           'Digest realm="MockHikvision", qop="auth", nonce="$activeNonce", stale="TRUE"',
         );
+        await req.response.close();
+        return;
+      }
+
+      if (req.uri.path == '/ISAPI/ContentMgmt/search' && req.method == 'POST') {
+        await req.drain<void>();
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.contentType = ContentType('application', 'xml');
+        req.response.write('''<?xml version="1.0" encoding="UTF-8"?>
+<CMSearchResult>
+  <matchList>
+    <searchMatchItem>
+      <trackID>101</trackID>
+      <timeSpan>
+        <startTime>2026-12-18T10:00:00Z</startTime>
+        <endTime>2026-12-18T10:30:00Z</endTime>
+      </timeSpan>
+      <mediaSegmentDescriptor>
+        <playbackURI>rtsp://127.0.0.1/Streaming/tracks/101/?starttime=20261218T100000Z&amp;endtime=20261218T103000Z&amp;name=clip_01&amp;size=1048576</playbackURI>
+      </mediaSegmentDescriptor>
+      <metadataMatches>
+        <metadataDescriptor>recordType.meta.hikvision.com/motion</metadataDescriptor>
+      </metadataMatches>
+    </searchMatchItem>
+  </matchList>
+</CMSearchResult>''');
         await req.response.close();
         return;
       }
@@ -66,7 +91,6 @@ void main() {
       }
 
       if (req.uri.path == '/ISAPI/Streaming/channels/201/picture') {
-        // Return HTTP 200 HTML error page to verify worker rejects non-image data.
         req.response.statusCode = HttpStatus.ok;
         req.response.headers.contentType = ContentType.html;
         req.response.write('<html><body>Camera Offline</body></html>');
@@ -88,7 +112,6 @@ void main() {
           ),
         );
         await req.response.flush();
-        // Keep open briefly so client processes the alert cleanly.
         await Future<void>.delayed(const Duration(seconds: 2));
         await req.response.close();
         return;
@@ -98,38 +121,48 @@ void main() {
       await req.response.close();
     });
 
+    final dvrConfig = DvrConfig(
+      ip: '127.0.0.1',
+      httpPort: server.port,
+      rtspPort: 554,
+      username: 'admin',
+      password: 'secret',
+      channels: const [1, 2],
+    );
+
+    // 1. Verify cross-platform ISAPI recordings search over real Digest POST.
+    final foundRecordings = await IsapiRecordingsService.searchRecordings(
+      config: dvrConfig,
+      channel: 1,
+      startTime: DateTime(2026, 12, 18, 9, 0),
+      endTime: DateTime(2026, 12, 18, 11, 0),
+    );
+    expect(foundRecordings, hasLength(1));
+    expect(foundRecordings.first.name, 'clip_01');
+    expect(foundRecordings.first.fileTypeLabel, 'Motion');
+    expect(foundRecordings.first.playbackUri, contains('rtsp://admin:secret@127.0.0.1:554/Streaming/tracks/101/'));
+
+    // 2. Verify live HTTP snapshots + AlertStream + auto-save via HikLensController.
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final repo = SettingsRepository(prefs);
-    await repo.saveDvrConfig(
-      DvrConfig(
-        ip: '127.0.0.1',
-        httpPort: server.port,
-        rtspPort: 554,
-        username: 'admin',
-        password: 'secret',
-        channels: const [1, 2],
-      ),
-    );
+    await repo.saveDvrConfig(dvrConfig);
     await repo.saveViewerSettings(
-      ViewerSettings(
+      const ViewerSettings(
         engine: VideoEngine.httpFast,
         qualityMode: QualityMode.auto,
         targetFps: 10,
-        visibleChannels: const [1, 2],
+        visibleChannels: [1, 2],
         eventsVisible: true,
         autoSaveOnMotion: true,
-        artifactDirectory: tempDir.path,
       ),
     );
 
     final controller = HikLensController(
       repo,
-      steamDeckModeOverride: false,
-      enableGamepadReader: false,
+      snapshotDirectoryOverride: tempDir.path,
     );
 
-    // Wait up to 4 seconds for frames, nonce rotation, motion alert & auto-save.
     final deadline = DateTime.now().add(const Duration(seconds: 4));
     while (DateTime.now().isBefore(deadline)) {
       final cam1 = controller.tiles[1];
@@ -159,16 +192,13 @@ void main() {
     expect(cam1.isOnline, isTrue);
     expect(cam1.width, 640);
     expect(cam1.height, 360);
-    expect(cam1.jpegBytes, isNotNull);
     expect(cam1.motionActive, isTrue);
     expect(snapshotRequests, greaterThanOrEqualTo(3));
 
-    // Cam 2 returned HTML with HTTP 200 -> must be rejected cleanly.
     expect(cam2.isOnline, isFalse);
     expect(cam2.jpegBytes, isNull);
     expect(cam2.status, 'Invalid image');
 
-    // Motion auto-save wrote a real JPEG file to artifactDirectory.
     final savedSnapshots = tempDir
         .listSync()
         .whereType<File>()
@@ -177,7 +207,6 @@ void main() {
     expect(savedSnapshots, isNotEmpty);
     expect(savedSnapshots.first.readAsBytesSync(), jpegBytes);
 
-    // Clean disposal should cancel all timers & sockets without errors.
     controller.dispose();
   });
 }

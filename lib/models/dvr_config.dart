@@ -159,7 +159,6 @@ class ViewerSettings {
     this.visibleChannels = const [1, 2, 3, 4],
     this.eventsVisible = true,
     this.autoSaveOnMotion = false,
-    this.artifactDirectory = '',
   });
 
   final VideoEngine engine;
@@ -168,7 +167,6 @@ class ViewerSettings {
   final List<int> visibleChannels;
   final bool eventsVisible;
   final bool autoSaveOnMotion;
-  final String artifactDirectory;
 
   ViewerSettings copyWith({
     VideoEngine? engine,
@@ -177,7 +175,6 @@ class ViewerSettings {
     List<int>? visibleChannels,
     bool? eventsVisible,
     bool? autoSaveOnMotion,
-    String? artifactDirectory,
   }) {
     return ViewerSettings(
       engine: engine ?? this.engine,
@@ -186,7 +183,6 @@ class ViewerSettings {
       visibleChannels: visibleChannels ?? this.visibleChannels,
       eventsVisible: eventsVisible ?? this.eventsVisible,
       autoSaveOnMotion: autoSaveOnMotion ?? this.autoSaveOnMotion,
-      artifactDirectory: artifactDirectory ?? this.artifactDirectory,
     );
   }
 }

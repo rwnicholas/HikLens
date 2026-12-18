@@ -1,9 +1,8 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/dvr_config.dart';
 import '../state/hiklens_controller.dart';
@@ -90,10 +89,6 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
   }
 
   void _openRecordingsDialog() {
-    if (!Platform.isLinux) {
-      _ctrl.showToast('DVR Recordings playback via Hikvision SDK is Linux-only.');
-      return;
-    }
     final ch = _ctrl.focusedChannel ??
         _ctrl.selectedGridChannel ??
         _ctrl.config.channels.first;
@@ -160,7 +155,6 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    // Ignore shortcuts when a dialog/sheet is open or typing in an EditableText.
     if (ModalRoute.of(context)?.isCurrent != true) {
       return KeyEventResult.ignored;
     }
@@ -191,19 +185,19 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowLeft) {
-      _ctrl.handleGamepadAction('dpad_left', gridColumns: _lastGridColumns);
+      _ctrl.handleNavigationAction('dpad_left', gridColumns: _lastGridColumns);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowRight) {
-      _ctrl.handleGamepadAction('dpad_right', gridColumns: _lastGridColumns);
+      _ctrl.handleNavigationAction('dpad_right', gridColumns: _lastGridColumns);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowUp) {
-      _ctrl.handleGamepadAction('dpad_up', gridColumns: _lastGridColumns);
+      _ctrl.handleNavigationAction('dpad_up', gridColumns: _lastGridColumns);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
-      _ctrl.handleGamepadAction('dpad_down', gridColumns: _lastGridColumns);
+      _ctrl.handleNavigationAction('dpad_down', gridColumns: _lastGridColumns);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.pageUp) {
@@ -215,7 +209,7 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
-      _ctrl.handleGamepadAction('activate', gridColumns: _lastGridColumns);
+      _ctrl.handleNavigationAction('activate', gridColumns: _lastGridColumns);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.space) {
@@ -239,7 +233,7 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape) {
-      _ctrl.handleGamepadAction('back', gridColumns: _lastGridColumns);
+      _ctrl.handleNavigationAction('back', gridColumns: _lastGridColumns);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -252,11 +246,15 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
       builder: (context, _) {
         final width = MediaQuery.sizeOf(context).width;
         final isWide = width >= 820;
+        final immersiveMobile = !isWide && _ctrl.isFullscreen;
 
         return PopScope(
-          canPop: _ctrl.focusedChannel == null,
+          canPop: _ctrl.focusedChannel == null && !_ctrl.isFullscreen,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && _ctrl.focusedChannel != null) {
+            if (didPop) return;
+            if (_ctrl.isFullscreen) {
+              unawaited(_ctrl.exitFullscreenIfActive());
+            } else if (_ctrl.focusedChannel != null) {
               _ctrl.focusChannel(null);
             }
           },
@@ -265,35 +263,57 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
             autofocus: true,
             onKeyEvent: _handleKeyEvent,
             child: Scaffold(
-              appBar: isWide ? null : _buildMobileAppBar(),
+              appBar: (isWide || immersiveMobile) ? null : _buildMobileAppBar(),
               body: SafeArea(
-                child: Column(
+                top: !immersiveMobile,
+                bottom: !immersiveMobile,
+                child: Stack(
                   children: [
-                    if (isWide) _buildDesktopToolbar() else _buildMobileQuickBar(),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Expanded(child: _buildCameraViewport(isWide: isWide)),
-                          if (isWide && _ctrl.settings.eventsVisible) ...[
-                            const VerticalDivider(width: 1),
-                            SizedBox(
-                              width: 300,
-                              child: EventsPanel(
-                                alertStatus: _ctrl.alertStatus,
-                                logs: _ctrl.logs,
-                                autoSaveOnMotion: _ctrl.settings.autoSaveOnMotion,
-                                onAutoSaveChanged: (v) =>
-                                    _ctrl.setAutoSaveOnMotion(v),
-                                onClear: _ctrl.clearLogs,
-                                onClose: () => _ctrl.setEventsVisible(false),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
+                    Column(
+                      children: [
+                        if (isWide)
+                          _buildDesktopToolbar()
+                        else if (!immersiveMobile)
+                          _buildMobileQuickBar(),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Expanded(child: _buildCameraViewport(isWide: isWide)),
+                              if (isWide && _ctrl.settings.eventsVisible) ...[
+                                const VerticalDivider(width: 1),
+                                SizedBox(
+                                  width: 300,
+                                  child: EventsPanel(
+                                    alertStatus: _ctrl.alertStatus,
+                                    logs: _ctrl.logs,
+                                    autoSaveOnMotion:
+                                        _ctrl.settings.autoSaveOnMotion,
+                                    onAutoSaveChanged: (v) =>
+                                        _ctrl.setAutoSaveOnMotion(v),
+                                    onClear: _ctrl.clearLogs,
+                                    onClose: () => _ctrl.setEventsVisible(false),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (isWide) _buildStatusBar(),
+                      ],
                     ),
-                    if (isWide || _ctrl.steamDeckMode || _ctrl.connectedGamepad != null)
-                      _buildStatusBar(),
+                    if (immersiveMobile)
+                      Positioned(
+                        right: 12,
+                        bottom: 12,
+                        child: FloatingActionButton.small(
+                          heroTag: 'exit_fullscreen',
+                          backgroundColor: const Color(0xCC12151C),
+                          foregroundColor: HikColors.textPrimary,
+                          tooltip: 'Exit Fullscreen',
+                          onPressed: _ctrl.toggleFullscreen,
+                          child: const Icon(Icons.fullscreen_exit),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -316,7 +336,7 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
           : null,
       title: Text(
         focused != null ? 'Cam $focused' : 'HikLens',
-        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 18),
+        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 17),
       ),
       actions: [
         IconButton(
@@ -324,27 +344,80 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
           tooltip: _ctrl.paused ? 'Resume' : 'Pause',
           onPressed: _ctrl.togglePause,
         ),
-        if (focused != null)
-          IconButton(
-            icon: const Icon(Icons.camera_alt),
-            tooltip: 'Save Snapshot',
-            onPressed: () => _ctrl.saveSnapshot(channel: focused),
-          )
-        else
-          IconButton(
-            icon: const Icon(Icons.grid_view),
-            tooltip: 'Select Cameras',
-            onPressed: _openCameraPicker,
-          ),
         IconButton(
-          icon: const Icon(Icons.notifications),
-          tooltip: 'Motion Events',
-          onPressed: _openMobileEventsSheet,
+          icon: const Icon(Icons.camera_alt),
+          tooltip: 'Save Snapshot',
+          onPressed: () => _ctrl.saveSnapshot(),
         ),
         IconButton(
-          icon: const Icon(Icons.settings),
-          tooltip: 'Settings',
-          onPressed: _openSettings,
+          icon: Icon(
+            _ctrl.isRecording ? Icons.stop_circle : Icons.fiber_manual_record,
+            color: HikColors.red,
+          ),
+          tooltip: _ctrl.isRecording ? 'Stop Recording' : 'Record MP4',
+          onPressed: _handleRecordPress,
+        ),
+        IconButton(
+          icon: const Icon(Icons.history, color: HikColors.sky),
+          tooltip: 'DVR Recordings Playback',
+          onPressed: _openRecordingsDialog,
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'More actions',
+          onSelected: (action) {
+            switch (action) {
+              case 'cameras':
+                unawaited(_openCameraPicker());
+                break;
+              case 'events':
+                _openMobileEventsSheet();
+                break;
+              case 'fullscreen':
+                unawaited(_ctrl.toggleFullscreen());
+                break;
+              case 'settings':
+                _openSettings();
+                break;
+            }
+          },
+          itemBuilder: (_) => [
+            const PopupMenuItem(
+              value: 'cameras',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.grid_view),
+                title: Text('Select Cameras'),
+              ),
+            ),
+            const PopupMenuItem(
+              value: 'events',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.notifications),
+                title: Text('Motion Events'),
+              ),
+            ),
+            const PopupMenuItem(
+              value: 'fullscreen',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.fullscreen),
+                title: Text('Fullscreen'),
+              ),
+            ),
+            const PopupMenuItem(
+              value: 'settings',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.settings),
+                title: Text('Settings'),
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -376,7 +449,8 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
               label: Text('Quality: ${settings.qualityMode.shortLabel}'),
               onSelected: (_) {
                 const modes = QualityMode.values;
-                final next = modes[(modes.indexOf(settings.qualityMode) + 1) % modes.length];
+                final next =
+                    modes[(modes.indexOf(settings.qualityMode) + 1) % modes.length];
                 _ctrl.setQualityMode(next);
               },
             ),
@@ -387,13 +461,20 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
                 label: Text('${settings.targetFps} FPS'),
                 onSelected: (_) {
                   const fpsList = [5, 10, 15, 30];
-                  final nextIdx = (fpsList.indexOf(settings.targetFps) + 1) % fpsList.length;
+                  final nextIdx =
+                      (fpsList.indexOf(settings.targetFps) + 1) % fpsList.length;
                   _ctrl.setTargetFps(fpsList[nextIdx]);
                 },
               ),
             ],
+            const SizedBox(width: 8),
+            ActionChip(
+              avatar: const Icon(Icons.notifications, size: 15, color: HikColors.sky),
+              label: Text('Events (${_ctrl.logs.length})'),
+              onPressed: _openMobileEventsSheet,
+            ),
             if (_ctrl.focusedChannel != null && settings.visibleChannels.length > 1) ...[
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               IconButton(
                 icon: const Icon(Icons.chevron_left),
                 onPressed: () => _ctrl.stepFocusedChannel(-1),
@@ -416,10 +497,7 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
 
     return Container(
       color: HikColors.surface,
-      padding: EdgeInsets.symmetric(
-        horizontal: 10,
-        vertical: _ctrl.steamDeckMode ? 8 : 6,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
@@ -435,7 +513,6 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
               ),
             ),
             const SizedBox(width: 12),
-            // View / Camera Selector
             _ToolbarDropdown<int?>(
               value: focused,
               tooltip: 'Camera View',
@@ -453,7 +530,6 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
               label: Text('Cameras (${settings.visibleChannels.length})'),
             ),
             const SizedBox(width: 8),
-            // Engine selector
             _ToolbarDropdown<VideoEngine>(
               value: settings.engine,
               tooltip: 'Video Engine',
@@ -466,7 +542,6 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
               },
             ),
             const SizedBox(width: 6),
-            // Quality selector
             _ToolbarDropdown<QualityMode>(
               value: settings.qualityMode,
               tooltip: 'Stream Quality',
@@ -510,16 +585,10 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
               tooltip: _ctrl.isRecording ? 'Stop Recording (R)' : 'Record MP4 (R)',
               onPressed: _handleRecordPress,
             ),
-            if (Platform.isLinux)
-              IconButton(
-                icon: const Icon(Icons.history, color: HikColors.sky),
-                tooltip: 'DVR Recordings Playback (P)',
-                onPressed: _openRecordingsDialog,
-              ),
             IconButton(
-              icon: const Icon(Icons.open_in_new),
-              tooltip: 'Open HQ RTSP in ffplay',
-              onPressed: () => _ctrl.launchExternalHqRtsp(),
+              icon: const Icon(Icons.history, color: HikColors.sky),
+              tooltip: 'DVR Recordings Playback (P)',
+              onPressed: _openRecordingsDialog,
             ),
             IconButton(
               icon: Icon(
@@ -690,12 +759,6 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
   }
 
   Widget _buildStatusBar() {
-    final gamepadHint = _ctrl.connectedGamepad != null
-        ? 'Controller (${_ctrl.connectedGamepad}): A Zoom • B Back • X Snap • Y Recordings • L1/R1 Cam'
-        : _ctrl.steamDeckMode
-            ? 'Steam Deck: D-Pad Select • A Zoom • B Back • X Snap • Y Recordings • Start Pause'
-            : 'Hotkeys: 0/G Grid • 1-9 Cam • Space Pause • S Snap • R Record • F Fullscreen • Esc Back';
-
     return Container(
       height: 26,
       padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -712,11 +775,11 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
             style: const TextStyle(fontSize: 11, color: HikColors.textSecondary),
           ),
           const SizedBox(width: 14),
-          Expanded(
+          const Expanded(
             child: Text(
-              gamepadHint,
+              'Hotkeys: 0/G Grid • 1-9 Cam • Space Pause • S Snap • R Record • P Recordings • F Fullscreen • Esc Back',
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 11, color: HikColors.textMuted),
+              style: TextStyle(fontSize: 11, color: HikColors.textMuted),
             ),
           ),
         ],

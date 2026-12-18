@@ -59,6 +59,30 @@ class DigestHttpClient {
     return response;
   }
 
+  Future<http.Response> post(
+    Uri uri, {
+    required String body,
+    String contentType = 'application/xml; charset=utf-8',
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final headers = _buildPreemptiveHeaders('POST', uri)
+      ..['Content-Type'] = contentType;
+    var response =
+        await _client.post(uri, headers: headers, body: body).timeout(timeout);
+    if (response.statusCode != 401) {
+      return response;
+    }
+    final retryHeaders = _handleUnauthorized(response.headers, 'POST', uri);
+    if (retryHeaders == null) {
+      return response;
+    }
+    retryHeaders['Content-Type'] = contentType;
+    response = await _client
+        .post(uri, headers: retryHeaders, body: body)
+        .timeout(timeout);
+    return response;
+  }
+
   Future<http.StreamedResponse> sendStreamingGet(
     Uri uri, {
     Duration timeout = const Duration(seconds: 10),

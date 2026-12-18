@@ -1,63 +1,56 @@
 # HikLens
 
-**HikLens** is a unified, single-codebase **Flutter** application for **Windows, Linux, Steam Deck, Android** (and iOS-ready) to monitor and play back Hikvision DVR and NVR cameras.
+**HikLens** is a unified, single-codebase **Flutter** application for **Windows, Linux, and Android** (plus iOS-ready) to monitor and play back Hikvision DVR and NVR cameras.
 
 ---
 
-## Key Features
+## Unified Features (Windows, Linux, Android, & iOS)
 
-1. **Unified Multi-Platform Video Engines**:
-   - **RTSP (Hardware Decode)** *(default)*: Powered by `media_kit` (`libmpv`) with low-latency RTSP-over-TCP and native hardware decoding (`d3d11va` on Windows, `vaapi` on Linux/Steam Deck, `MediaCodec` on Android, `VideoToolbox` on iOS).
+1. **Multi-Platform Video Engines**:
+   - **RTSP (Hardware Decode)** *(default)*: Powered by `media_kit` (`libmpv`) with low-latency RTSP-over-TCP and native hardware decoding (`d3d11va` on Windows, `vaapi` on Linux, `MediaCodec` on Android, `VideoToolbox` on iOS).
    - **HTTP Snapshot (Fast)**: Pure-Dart persistent RFC 2617 HTTP Digest (MD5/SHA-256 with preemptive nonce caching) polling `/ISAPI/Streaming/channels/{ch}01/picture` at selectable FPS (`5`, `10`, `15`, `30`).
-   - **Hikvision SDK (Encrypted Stream — Linux optional)**: Uses the separately installed official Linux `HCNetSDK` & `PlayCtrl` via the local C++ stream helper (`hikvision-sdk/sdk_stream_test.cpp`).
+   - **Hikvision SDK (Encrypted Stream — optional Linux backend)**: Uses the separately installed official Linux `HCNetSDK` & `PlayCtrl` via the local C++ helper (`hikvision-sdk/sdk_stream_test.cpp`) for DVRs with stream encryption enabled.
 
-2. **Adaptive Responsive UI (Desktop & Mobile)**:
-   - **Desktop / Steam Deck**: Full toolbar (camera selector, grid picker, video engine, quality, FPS, snapshot, MP4 recording, DVR recordings playback, external `ffplay`, events drawer, settings, fullscreen) + docked Activity & Motion sidebar + keyboard hotkeys (`0`/`G`, `1`–`9`, Arrows, `Enter`, `Space`, `S`, `R`, `P`, `F`/`F11`, `Esc`).
-   - **Android / Mobile**: Compact Material 3 app bar + quick-control filter chips, portrait/landscape adaptive camera grid, tap to focus with pinch-to-zoom, and modal Activity & Motion bottom sheet.
+2. **DVR Recordings Search & Playback Everywhere**:
+   - Search DVR recordings by camera and date/time range via Hikvision **ISAPI (`/ISAPI/ContentMgmt/search`)** over HTTP Digest and play back directly in-app via `media_kit` RTSP with timeline seeking, speed controls (`0.25x`–`4x`), pause/resume, and snapshots — no vendor SDK required.
+   - On Linux, users with encrypted DVRs can also switch the Recordings dialog to the optional **Hikvision SDK** backend.
 
-3. **Real-Time Motion Detection (`AlertStream`)**:
+3. **Live MP4 Video Recording & Instant Snapshots Everywhere**:
+   - **MP4 Recording**: Records live RTSP streams directly to `.mp4` via `media_kit` (`libmpv` `stream-record`) — no external `ffmpeg` binary required — saved to `Movies/HikLens/` on Android (`MediaStore`) and `Videos/HikLens/` on Windows/Linux.
+   - **Snapshots**: Saved to `Pictures/HikLens/` via Android `MediaStore` on Android and `~/Pictures/HikLens/` on Windows/Linux.
+
+4. **Real-Time Motion Detection (`AlertStream`)**:
    - Streams `/ISAPI/Event/notification/alertStream` XML motion events (`VMD` / `motion` / `Motion alarm`), flashes a red border and `MOTION` badge on the active camera tile, logs timestamped events, and supports **Save Snapshot on Motion**.
 
-4. **Snapshots, MP4 Recording, & DVR Recordings Playback**:
-   - **Snapshots**: Saved via Android `MediaStore` (`Pictures/HikLens`) on Android and to `Pictures/HikLens` (or a custom folder in Settings) on Windows/Linux.
-   - **MP4 Recording & External HQ RTSP** *(Desktop)*: Uses host `ffmpeg` / `ffplay` (VA-API on Linux, D3D11VA on Windows).
-   - **DVR Recordings Playback** *(Linux optional SDK)*: Search DVR segments by camera and date/time range and watch directly inside HikLens with speed control (`0.25x`–`4x`), timeline seeking, OSD timestamp, and snapshot capture.
-
-5. **Steam Deck & SteamOS Integration**:
-   - Auto-detects Steam Deck (`Jupiter` / `Galileo`) and Gamescope Gaming Mode, reads Linux `/dev/input/js*` controllers, triggers the Steam On-Screen Keyboard (`steam://open/keyboard`), and registers HikLens directly into Steam's binary `shortcuts.vdf` (`--add-to-steam` or Settings → **Add to Steam Library**).
+5. **Unified Responsive UI & Fullscreen**:
+   - Same core actions across Mobile and Desktop: Pause/Resume, Snapshot, Record MP4, DVR Recordings Playback, Camera Grid Picker, Motion Events, Fullscreen (`window_manager` on Desktop, immersive sticky fullscreen on Android/iOS), and Settings.
+   - Desktop hotkeys: `0`/`G` Grid, `1`–`9` Focus camera, Arrows navigate, `Enter` Zoom, `Space` Pause, `S` Snapshot, `R` Record MP4, `P` Recordings, `F`/`F11` Fullscreen, `Esc` Back/Exit.
 
 ---
 
 ## Development & Building
 
-### Prerequisites
-- [Flutter SDK](https://docs.flutter.dev/get-started/install) (stable channel, Dart 3.10+)
-- **Linux desktop**: `clang`, `cmake`, `ninja-build`, `pkg-config`, `libgtk-3-dev`, `liblzma-dev`, `libmpv-dev`, `mpv`
-- **Windows desktop**: Visual Studio 2022 / Build Tools with **Desktop development with C++**
-- **Android**: Android SDK (API 26+) & JDK 17/21
-
-### Run & Test
 ```bash
 flutter pub get
 flutter analyze
 flutter test
 
-# Run on current desktop OS (Windows or Linux)
+# Run locally
 flutter run -d windows
 flutter run -d linux
 
 # Build release packages
 flutter build windows --release
 flutter build linux --release
-flutter build apk --release --build-name=1.0.0 --build-number=10000
+flutter build apk --release --build-name=2.0.0 --build-number=20000
 ```
 
 ---
 
 ## Packaging & Distribution
 
-On version tags (`v*`), [`.github/workflows/build-packages.yml`](./.github/workflows/build-packages.yml) builds and attaches all release assets to a GitHub Release:
-- **Android APK (`HikLens-v*.apk`)**: Configured for [**rwStore**](https://github.com/rwnicholas/rwStore/blob/main/PUBLISHING_GUIDE.md) with `applicationId = "io.github.rwnicholas.hiklens"`, SemVer `versionCode = major * 10000 + minor * 100 + patch`, and persistent keystore signing via `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`.
+On version tags (`v*`), [`.github/workflows/build-packages.yml`](./.github/workflows/build-packages.yml) builds and publishes:
+- **Android APK (`HikLens-v*.apk`)**: Configured for [**rwStore**](https://github.com/rwnicholas/rwStore/blob/main/PUBLISHING_GUIDE.md) (`applicationId = "io.github.rwnicholas.hiklens"`, SemVer `versionCode = major * 10000 + minor * 100 + patch`, persistent `KEYSTORE_BASE64` signing with debug fallback).
 - **Windows (`HikLens-v*-windows-x64.zip`)**: Portable x64 release bundle.
 - **Linux AppImage (`HikLens-v*-x86_64.AppImage`)** & **FlatPark** automatic update notification.
 - **Linux Flatpak (`HikLens-v*.flatpak`)**.

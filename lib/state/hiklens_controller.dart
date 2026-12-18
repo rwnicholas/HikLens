@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../models/dvr_config.dart';
@@ -11,7 +12,6 @@ import '../services/hikvision_sdk_service.dart';
 import '../services/http_snapshot_worker.dart';
 import '../services/settings_repository.dart';
 import '../services/snapshot_saver.dart';
-import '../services/steam_deck_service.dart';
 import '../services/video_recorder.dart';
 
 typedef RtspScreenshotProvider = Future<Uint8List?> Function();
@@ -19,12 +19,9 @@ typedef RtspScreenshotProvider = Future<Uint8List?> Function();
 class HikLensController extends ChangeNotifier {
   HikLensController(
     this._repository, {
-    bool? steamDeckModeOverride,
-    bool enableGamepadReader = true,
-  }) : steamDeckMode = steamDeckModeOverride ??
-            (SteamDeckService.isSteamDeckHardware() ||
-                SteamDeckService.isSteamGamingMode()) {
-    _recorder = DesktopVideoRecorder(
+    this.snapshotDirectoryOverride,
+  }) {
+    _recorder = MediaKitVideoRecorder(
       onUnexpectedExit: (ch, reason) {
         if (_disposed) return;
         appendLog(ch, 'error', 'Recording stopped unexpectedly: $reason');
@@ -42,18 +39,15 @@ class HikLensController extends ChangeNotifier {
 
     _restartStreams();
     _restartAlertStream();
-    if (enableGamepadReader) {
-      _startGamepadReader();
-    }
   }
 
   final SettingsRepository _repository;
-  final bool steamDeckMode;
+  final String? snapshotDirectoryOverride;
 
   late DvrConfig _config;
   late ViewerSettings _settings;
   late Map<int, CameraTileState> _tiles;
-  late final DesktopVideoRecorder _recorder;
+  late final MediaKitVideoRecorder _recorder;
 
   int? _focusedChannel;
   int? _selectedGridChannel;
@@ -61,9 +55,7 @@ class HikLensController extends ChangeNotifier {
   bool _isFullscreen = false;
   bool _appInForeground = true;
   bool _disposed = false;
-  bool _encodingSdkFrame = false;
   String _alertStatus = 'AlertStream Idle';
-  String? _connectedGamepad;
   String? _toastMessage;
   int _logCounter = 0;
   final List<ActivityLogEntry> _logs = [];
@@ -74,7 +66,6 @@ class HikLensController extends ChangeNotifier {
   final Map<int, RtspScreenshotProvider> _rtspScreenshotProviders = {};
 
   AlertStreamClient? _alertClient;
-  LinuxGamepadReader? _gamepadReader;
   VoidCallback? onOpenRecordingsRequested;
 
   bool get isDesktop => Platform.isLinux || Platform.isWindows || Platform.isMacOS;
@@ -87,7 +78,6 @@ class HikLensController extends ChangeNotifier {
   bool get effectivePaused => _paused || !_appInForeground;
   bool get isFullscreen => _isFullscreen;
   String get alertStatus => _alertStatus;
-  String? get connectedGamepad => _connectedGamepad;
   String? get toastMessage => _toastMessage;
   List<ActivityLogEntry> get logs => List.unmodifiable(_logs);
   bool get isRecording => _recorder.isRecording;
@@ -181,7 +171,6 @@ class HikLensController extends ChangeNotifier {
       _selectedGridChannel = effectiveVisible.firstOrNull;
     }
 
-    // Dispose SDK images for channels removed from config.
     for (final entry in _tiles.entries) {
       if (!newConfig.channels.contains(entry.key)) {
         entry.value.sdkImage?.dispose();
@@ -263,12 +252,6 @@ class HikLensController extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> setArtifactDirectory(String directory) async {
-    _settings = _settings.copyWith(artifactDirectory: directory.trim());
-    await _repository.saveViewerSettings(_settings);
-    _safeNotify();
-  }
-
   void togglePause() {
     _paused = !_paused;
     for (final worker in _httpWorkers.values) {
@@ -329,22 +312,27 @@ class HikLensController extends ChangeNotifier {
     _safeNotify();
   }
 
+  /// Unified fullscreen across Desktop (`window_manager`) and Mobile
+  /// (`SystemChrome.setEnabledSystemUIMode(immersiveSticky)`).
   Future<void> toggleFullscreen() async {
-    if (!isDesktop) return;
+    final nextFullscreen = !_isFullscreen;
+    _isFullscreen = nextFullscreen;
+    _safeNotify();
+
     try {
-      _isFullscreen = !await windowManager.isFullScreen();
-      await windowManager.setFullScreen(_isFullscreen);
-      _safeNotify();
+      if (isDesktop) {
+        await windowManager.setFullScreen(nextFullscreen);
+      } else {
+        await SystemChrome.setEnabledSystemUIMode(
+          nextFullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+        );
+      }
     } catch (_) {}
   }
 
   Future<void> exitFullscreenIfActive() async {
-    if (!isDesktop || !_isFullscreen) return;
-    try {
-      _isFullscreen = false;
-      await windowManager.setFullScreen(false);
-      _safeNotify();
-    } catch (_) {}
+    if (!_isFullscreen) return;
+    await toggleFullscreen();
   }
 
   Future<void> saveSnapshot({int? channel}) async {
@@ -382,7 +370,7 @@ class HikLensController extends ChangeNotifier {
         extension: ext,
         width: tile?.width ?? 0,
         height: tile?.height ?? 0,
-        configuredDirectory: _settings.artifactDirectory,
+        overrideDirectory: snapshotDirectoryOverride,
       );
       if (_disposed) return;
       appendLog(target, 'info', 'Snapshot saved: $path');
@@ -394,11 +382,13 @@ class HikLensController extends ChangeNotifier {
     }
   }
 
+  /// Unified cross-platform MP4 recording via `media_kit` (`libmpv` `stream-record`).
   Future<void> toggleRecording({int? channel}) async {
-    if (!isDesktop) {
-      showToast('MP4 recording via FFmpeg is available on Desktop.');
+    if (!_config.isConfigured) {
+      showToast('Configure your DVR before recording.');
       return;
     }
+
     if (_recorder.isRecording) {
       final recCh = _recorder.recordingChannel;
       final savedPath = await _recorder.stop();
@@ -406,6 +396,8 @@ class HikLensController extends ChangeNotifier {
       if (savedPath != null) {
         appendLog(recCh, 'info', 'Recording saved: $savedPath');
         showToast('Recording saved: $savedPath');
+      } else {
+        showToast('Recording stopped (no video data received)');
       }
       _safeNotify();
       return;
@@ -418,59 +410,22 @@ class HikLensController extends ChangeNotifier {
     if (target == null) return;
 
     try {
-      String outPath;
-      if (_settings.engine == VideoEngine.httpFast) {
-        outPath = await _recorder.startFramePipeRecording(
-          channel: target,
-          fps: _settings.targetFps,
-          inputCodec: 'mjpeg',
-          configuredDirectory: _settings.artifactDirectory,
-        );
-      } else if (_settings.engine == VideoEngine.hikvisionSdk) {
-        outPath = await _recorder.startFramePipeRecording(
-          channel: target,
-          fps: _settings.targetFps,
-          inputCodec: 'png',
-          configuredDirectory: _settings.artifactDirectory,
-        );
-      } else {
-        final stream = effectiveRtspStream(
-          _settings.qualityMode,
-          isFocused: _focusedChannel == target,
-        );
-        outPath = await _recorder.startRtspRecording(
-          channel: target,
-          rtspUrl: _config.rtspUrl(target, stream: stream),
-          configuredDirectory: _settings.artifactDirectory,
-        );
-      }
+      final stream = effectiveRtspStream(
+        _settings.qualityMode,
+        isFocused: true, // Always record main 1080p stream unless Standard mode.
+      );
+      final outPath = await _recorder.startRtspRecording(
+        channel: target,
+        rtspUrl: _config.rtspUrl(target, stream: stream),
+      );
       if (_disposed) return;
-      appendLog(target, 'info', 'Started recording Cam $target → $outPath');
+      appendLog(target, 'info', 'Recording Cam $target → $outPath');
       showToast('Recording Cam $target…');
       _safeNotify();
     } catch (err) {
       if (_disposed) return;
       appendLog(target, 'error', 'Recording error: $err');
       showToast('Recording error: $err');
-    }
-  }
-
-  Future<void> launchExternalHqRtsp({int? channel}) async {
-    if (!isDesktop) return;
-    final target = channel ??
-        _focusedChannel ??
-        _selectedGridChannel ??
-        _config.channels.firstOrNull;
-    if (target == null) return;
-    try {
-      await DesktopVideoRecorder.launchExternalHqRtsp(
-        config: _config,
-        channel: target,
-      );
-      showToast('Launched external ffplay for Cam $target');
-    } catch (err) {
-      appendLog(target, 'error', 'Failed to launch ffplay: $err');
-      showToast('Failed to launch ffplay (is FFmpeg installed?)');
     }
   }
 
@@ -495,7 +450,7 @@ class HikLensController extends ChangeNotifier {
     _safeNotify();
   }
 
-  void handleGamepadAction(String action, {int gridColumns = 2}) {
+  void handleNavigationAction(String action, {int gridColumns = 2}) {
     if (_disposed) return;
     switch (action) {
       case 'dpad_up':
@@ -518,12 +473,6 @@ class HikLensController extends ChangeNotifier {
           stepFocusedChannel(1);
         }
         break;
-      case 'prev_camera':
-        stepFocusedChannel(-1);
-        break;
-      case 'next_camera':
-        stepFocusedChannel(1);
-        break;
       case 'activate':
         if (_focusedChannel != null) {
           focusChannel(null);
@@ -537,24 +486,6 @@ class HikLensController extends ChangeNotifier {
         } else if (_isFullscreen) {
           unawaited(exitFullscreenIfActive());
         }
-        break;
-      case 'snapshot':
-        unawaited(saveSnapshot());
-        break;
-      case 'record':
-        unawaited(toggleRecording());
-        break;
-      case 'recordings':
-        onOpenRecordingsRequested?.call();
-        break;
-      case 'pause':
-        togglePause();
-        break;
-      case 'toggle_events':
-        unawaited(setEventsVisible(!_settings.eventsVisible));
-        break;
-      case 'fullscreen':
-        unawaited(toggleFullscreen());
         break;
     }
   }
@@ -628,9 +559,6 @@ class HikLensController extends ChangeNotifier {
       isOnline: true,
       status: 'Online',
     );
-    if (_recorder.isRecording && _recorder.recordingChannel == frame.channel) {
-      _recorder.addEncodedFrame(frame.jpegBytes);
-    }
     _safeNotify();
   }
 
@@ -648,18 +576,6 @@ class HikLensController extends ChangeNotifier {
       isOnline: true,
       status: 'Online (Hikvision SDK)',
     );
-    if (_recorder.isRecording &&
-        _recorder.recordingChannel == channel &&
-        !_encodingSdkFrame) {
-      _encodingSdkFrame = true;
-      unawaited(
-        SnapshotSaver.encodeUiImageAsPng(image).then((png) {
-          if (png != null && _recorder.isRecording && _recorder.recordingChannel == channel) {
-            _recorder.addEncodedFrame(png);
-          }
-        }).whenComplete(() => _encodingSdkFrame = false),
-      );
-    }
     _safeNotify();
   }
 
@@ -723,25 +639,12 @@ class HikLensController extends ChangeNotifier {
     });
   }
 
-  void _startGamepadReader() {
-    if (!Platform.isLinux) return;
-    _gamepadReader = LinuxGamepadReader(
-      onAction: handleGamepadAction,
-      onConnected: (deviceName) {
-        if (_disposed) return;
-        _connectedGamepad = deviceName;
-        _safeNotify();
-      },
-    )..start();
-  }
-
   @override
   void dispose() {
     _disposed = true;
     _stopAllWorkers();
     _stopAlertStream();
     unawaited(_recorder.stop());
-    unawaited(_gamepadReader?.stop());
     for (final timer in _motionTimers.values) {
       timer.cancel();
     }

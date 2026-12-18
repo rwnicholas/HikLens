@@ -26,6 +26,7 @@ finish-args:
   # commonly point the optional Hikvision Linux SDK directory at an extracted
   # archive in ~/Downloads.
   - --filesystem=xdg-pictures
+  - --filesystem=xdg-videos
   - --filesystem=xdg-download:ro
   # Optional Steam Deck gamepad navigation (/dev/input/js*) and direct
   # Non-Steam shortcut registration (xdg-data/Steam, ~/.steam) are left as

@@ -7,7 +7,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/dvr_config.dart';
 import '../services/hikvision_sdk_service.dart';
-import '../services/steam_deck_service.dart';
 import '../state/hiklens_controller.dart';
 import '../theme/hiklens_theme.dart';
 
@@ -29,7 +28,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
   late final TextEditingController _passwordCtrl;
   late final TextEditingController _verificationCtrl;
   late final TextEditingController _channelsCtrl;
-  late final TextEditingController _artifactDirCtrl;
   late final TextEditingController _sdkDirCtrl;
 
   bool _showPassword = false;
@@ -42,7 +40,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
   void initState() {
     super.initState();
     final cfg = widget.controller.config;
-    final settings = widget.controller.settings;
     _ipCtrl = TextEditingController(
       text: cfg.ip == DvrConfig.defaultPlaceholderIp ? '' : cfg.ip,
     );
@@ -53,7 +50,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
     _passwordCtrl = TextEditingController(text: cfg.password);
     _verificationCtrl = TextEditingController(text: cfg.streamVerificationCode);
     _channelsCtrl = TextEditingController(text: cfg.channels.join(','));
-    _artifactDirCtrl = TextEditingController(text: settings.artifactDirectory);
     _sdkDirCtrl = TextEditingController(text: cfg.sdkDirectory);
   }
 
@@ -67,15 +63,16 @@ class _SettingsDialogState extends State<SettingsDialog> {
     _passwordCtrl.dispose();
     _verificationCtrl.dispose();
     _channelsCtrl.dispose();
-    _artifactDirCtrl.dispose();
     _sdkDirCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _pickDirectory(TextEditingController ctrl, String title) async {
-    final chosen = await FilePicker.platform.getDirectoryPath(dialogTitle: title);
+  Future<void> _pickSdkDirectory() async {
+    final chosen = await FilePicker.platform.getDirectoryPath(
+      dialogTitle: 'Select Extracted Hikvision Linux SDK Root',
+    );
     if (chosen != null && chosen.isNotEmpty) {
-      setState(() => ctrl.text = chosen);
+      setState(() => _sdkDirCtrl.text = chosen);
     }
   }
 
@@ -83,7 +80,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
     final sdkDir = _sdkDirCtrl.text.trim();
     if (sdkDir.isEmpty) {
       setState(() {
-        _sdkStatusMsg = 'Error: Select the extracted Hikvision Linux SDK directory first.';
+        _sdkStatusMsg =
+            'Error: Select the extracted Hikvision Linux SDK directory first.';
       });
       return;
     }
@@ -102,39 +100,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
       });
     } finally {
       if (mounted) setState(() => _buildingHelper = false);
-    }
-  }
-
-  void _maybeTriggerSteamOsk() {
-    if (widget.controller.steamDeckMode) {
-      SteamDeckService.triggerSteamOsk();
-    }
-  }
-
-  Future<void> _addToSteam() async {
-    try {
-      final files = SteamDeckService.registerSteamShortcut();
-      widget.controller.showToast(
-        'Added HikLens to Steam (${files.length} profile${files.length == 1 ? '' : 's'}). Restart Steam to see it.',
-      );
-    } catch (err) {
-      final picked = await FilePicker.platform.getDirectoryPath(
-        dialogTitle: 'Select Steam folder (e.g. ~/.local/share/Steam)',
-      );
-      if (picked == null) {
-        if (mounted) {
-          setState(() => _errorMsg = '$err');
-        }
-        return;
-      }
-      try {
-        final files = SteamDeckService.registerSteamShortcut(customSteamDir: picked);
-        widget.controller.showToast(
-          'Added HikLens to Steam (${files.length} profile${files.length == 1 ? '' : 's'}).',
-        );
-      } catch (err2) {
-        if (mounted) setState(() => _errorMsg = '$err2');
-      }
     }
   }
 
@@ -162,7 +127,10 @@ class _SettingsDialogState extends State<SettingsDialog> {
       return;
     }
     if (channels == null) {
-      setState(() => _errorMsg = 'Channels must be unique positive numbers (e.g. 1,2,3,4).');
+      setState(
+        () => _errorMsg =
+            'Channels must be unique positive numbers (e.g. 1,2,3,4).',
+      );
       return;
     }
 
@@ -179,7 +147,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
         channels: channels,
       ),
     );
-    await widget.controller.setArtifactDirectory(_artifactDirCtrl.text.trim());
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -210,7 +177,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                       labelText: 'DVR IP / Hostname',
                       hintText: '192.168.1.100',
                     ),
-                    onTap: _maybeTriggerSteamOsk,
                     onChanged: (_) => setState(() => _errorMsg = null),
                   ),
                   const SizedBox(height: 10),
@@ -221,7 +187,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                           controller: _httpPortCtrl,
                           keyboardType: TextInputType.number,
                           inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                          onTap: _maybeTriggerSteamOsk,
                           decoration: const InputDecoration(labelText: 'HTTP Port'),
                         ),
                       ),
@@ -231,7 +196,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                           controller: _rtspPortCtrl,
                           keyboardType: TextInputType.number,
                           inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                          onTap: _maybeTriggerSteamOsk,
                           decoration: const InputDecoration(labelText: 'RTSP Port'),
                         ),
                       ),
@@ -242,7 +206,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                             controller: _sdkPortCtrl,
                             keyboardType: TextInputType.number,
                             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                            onTap: _maybeTriggerSteamOsk,
                             decoration: const InputDecoration(labelText: 'SDK Port'),
                           ),
                         ),
@@ -252,7 +215,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: _usernameCtrl,
-                    onTap: _maybeTriggerSteamOsk,
                     decoration: const InputDecoration(
                       labelText: 'Username',
                       hintText: 'admin',
@@ -262,7 +224,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   TextField(
                     controller: _passwordCtrl,
                     obscureText: !_showPassword,
-                    onTap: _maybeTriggerSteamOsk,
                     decoration: InputDecoration(
                       labelText: 'Password',
                       suffixIcon: IconButton(
@@ -277,7 +238,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: _channelsCtrl,
-                    onTap: _maybeTriggerSteamOsk,
                     decoration: const InputDecoration(
                       labelText: 'Channels (comma-separated)',
                       hintText: '1,2,3,4',
@@ -368,36 +328,12 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Save Snapshot on Motion'),
                     subtitle: const Text(
-                      'Auto-save full-resolution snapshot on motion',
+                      'Auto-save full-resolution snapshot to Pictures/HikLens',
                       style: TextStyle(fontSize: 11, color: HikColors.textMuted),
                     ),
                     value: settings.autoSaveOnMotion,
                     onChanged: (v) => widget.controller.setAutoSaveOnMotion(v),
                   ),
-                  if (isDesktop) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _artifactDirCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'Snapshots & Recordings Folder',
-                              hintText: 'Default: Pictures/HikLens',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton(
-                          onPressed: () => _pickDirectory(
-                            _artifactDirCtrl,
-                            'Select Snapshots & Recordings Folder',
-                          ),
-                          child: const Text('Browse…'),
-                        ),
-                      ],
-                    ),
-                  ],
                   if (Platform.isLinux) ...[
                     const Divider(height: 22),
                     const Text(
@@ -437,10 +373,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         ),
                         const SizedBox(width: 8),
                         OutlinedButton(
-                          onPressed: () => _pickDirectory(
-                            _sdkDirCtrl,
-                            'Select Extracted Hikvision Linux SDK Root',
-                          ),
+                          onPressed: _pickSdkDirectory,
                           child: const Text('Browse…'),
                         ),
                       ],
@@ -482,26 +415,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         ),
                       ),
                     ],
-                  ],
-                  if (isDesktop) ...[
-                    const Divider(height: 22),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: _addToSteam,
-                          icon: const Icon(Icons.sports_esports, size: 16),
-                          label: const Text('Add to Steam Library'),
-                        ),
-                        if (widget.controller.steamDeckMode)
-                          OutlinedButton.icon(
-                            onPressed: SteamDeckService.triggerSteamOsk,
-                            icon: const Icon(Icons.keyboard, size: 16),
-                            label: const Text('Show Steam Keyboard'),
-                          ),
-                      ],
-                    ),
                   ],
                 ],
               ),

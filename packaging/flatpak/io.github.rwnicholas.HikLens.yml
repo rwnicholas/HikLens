@@ -11,9 +11,8 @@ finish-args:
   - --socket=fallback-x11
   - --device=dri
   - --filesystem=xdg-pictures
+  - --filesystem=xdg-videos
   - --filesystem=xdg-download:ro
-  - --filesystem=xdg-data/Steam:rw
-  - --filesystem=~/.steam:rw
 modules:
   - name: hiklens
     buildsystem: simple

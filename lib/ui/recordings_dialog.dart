@@ -1,16 +1,22 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models/hikvision_recording.dart';
 import '../services/hikvision_sdk_service.dart';
+import '../services/isapi_recordings_service.dart';
 import '../services/snapshot_saver.dart';
 import '../state/hiklens_controller.dart';
 import '../theme/hiklens_theme.dart';
 
-/// DVR Recordings Search & Playback dialog (via optional Linux Hikvision SDK).
+/// Unified cross-platform DVR Recordings Search & Playback dialog.
+/// Uses ISAPI HTTP search + `media_kit` RTSP playback on Windows, Linux,
+/// Android, and iOS, plus optional Linux HCNetSDK encrypted playback.
 class RecordingsDialog extends StatefulWidget {
   const RecordingsDialog({
     super.key,
@@ -26,7 +32,7 @@ class RecordingsDialog extends StatefulWidget {
 }
 
 class _RecordingsDialogState extends State<RecordingsDialog> {
-  static final Map<double, int> _speedToSteps = {
+  static final Map<double, int> _speedToSdkSteps = {
     0.25: -2,
     0.5: -1,
     1.0: 0,
@@ -37,18 +43,31 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
   late int _selectedChannel;
   late DateTime _startDate;
   late DateTime _endDate;
+  RecordingSource _searchMode = RecordingSource.isapi;
 
   bool _searching = false;
-  String _statusText = 'Choose channel & time range, then click Search.';
+  String _statusText = 'Choose channel & time range, then tap Search.';
   List<HikvisionRecording> _recordings = [];
   HikvisionRecording? _selectedRecording;
 
-  HikvisionSdkStreamWorker? _playbackWorker;
-  ui.Image? _currentFrame;
-  int _progressPercent = 0;
+  // Cross-platform media_kit RTSP playback state
+  Player? _rtspPlayer;
+  VideoController? _rtspVideoController;
+  final List<StreamSubscription<dynamic>> _rtspSubs = [];
+  Duration _rtspPosition = Duration.zero;
+  Duration _rtspDuration = Duration.zero;
+
+  // Optional Linux HCNetSDK playback state
+  HikvisionSdkStreamWorker? _sdkWorker;
+  ui.Image? _sdkFrame;
+  int _sdkProgressPercent = 0;
   String _osdTime = '';
+
   double _speed = 1.0;
   bool _paused = false;
+  bool _disposed = false;
+
+  bool get _isPlaying => _rtspPlayer != null || _sdkWorker != null;
 
   @override
   void initState() {
@@ -57,12 +76,17 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
     final now = DateTime.now();
     _endDate = now;
     _startDate = now.subtract(const Duration(hours: 24));
+    if (Platform.isLinux && widget.controller.config.sdkDirectory.isNotEmpty) {
+      _searchMode = RecordingSource.sdk;
+    }
   }
 
   @override
   void dispose() {
-    unawaited(_playbackWorker?.stop());
-    _currentFrame?.dispose();
+    _disposed = true;
+    unawaited(_disposeRtspPlayer());
+    unawaited(_sdkWorker?.stop());
+    _sdkFrame?.dispose();
     super.dispose();
   }
 
@@ -70,6 +94,15 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
     String two(int n) => n.toString().padLeft(2, '0');
     return '${dt.year}-${two(dt.month)}-${two(dt.day)} '
         '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+  }
+
+  String _formatDuration(Duration d) {
+    final totalSec = d.inSeconds.clamp(0, 86400 * 7);
+    final h = totalSec ~/ 3600;
+    final m = (totalSec % 3600) ~/ 60;
+    final s = totalSec % 60;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return h > 0 ? '${two(h)}:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
   }
 
   Future<void> _pickDateTime({required bool isStart}) async {
@@ -103,38 +136,146 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
   }
 
   Future<void> _search() async {
+    if (!widget.controller.config.isConfigured) {
+      setState(() => _statusText = 'Configure your DVR in Settings first.');
+      return;
+    }
     setState(() {
       _searching = true;
-      _statusText = 'Searching DVR recordings for Cam $_selectedChannel…';
+      _statusText =
+          'Searching Cam $_selectedChannel via ${_searchMode == RecordingSource.sdk ? 'Hikvision SDK' : 'ISAPI'}…';
     });
     try {
-      final results = await HikvisionSdkService.listRecordings(
-        config: widget.controller.config,
-        channel: _selectedChannel,
-        startTime: _formatDvrTime(_startDate),
-        endTime: _formatDvrTime(_endDate),
-      );
+      final results = _searchMode == RecordingSource.sdk
+          ? await HikvisionSdkService.listRecordings(
+              config: widget.controller.config,
+              channel: _selectedChannel,
+              startTime: _formatDvrTime(_startDate),
+              endTime: _formatDvrTime(_endDate),
+            )
+          : await IsapiRecordingsService.searchRecordings(
+              config: widget.controller.config,
+              channel: _selectedChannel,
+              startTime: _startDate,
+              endTime: _endDate,
+            );
       if (!mounted) return;
       setState(() {
         _recordings = results;
         _selectedRecording = results.isNotEmpty ? results.first : null;
         _statusText = results.isEmpty
-            ? 'No recordings found in this range.'
+            ? 'No recordings found in this time range.'
             : 'Found ${results.length} recording segment${results.length == 1 ? '' : 's'}.';
       });
     } catch (err) {
       if (!mounted) return;
-      setState(() {
-        _statusText = '$err';
-      });
+      setState(() => _statusText = '$err');
     } finally {
       if (mounted) setState(() => _searching = false);
     }
   }
 
-  Future<void> _startPlayback({int positionPercent = 0}) async {
+  Future<void> _startPlayback({int sdkPositionPercent = 0}) async {
     await _stopPlayback();
     final rec = _selectedRecording;
+    final useSdk = Platform.isLinux &&
+        ((rec != null && rec.source == RecordingSource.sdk) ||
+            (rec == null && _searchMode == RecordingSource.sdk));
+
+    if (useSdk) {
+      await _startSdkPlayback(rec: rec, positionPercent: sdkPositionPercent);
+    } else {
+      await _startRtspPlayback(rec: rec);
+    }
+  }
+
+  Future<void> _startRtspPlayback({HikvisionRecording? rec}) async {
+    final playbackUrl = (rec != null && rec.playbackUri.isNotEmpty)
+        ? rec.playbackUri
+        : IsapiRecordingsService.buildAuthenticatedPlaybackUrl(
+            config: widget.controller.config,
+            channel: rec?.channel ?? _selectedChannel,
+            startTimeText:
+                rec?.startTime ?? IsapiRecordingsService.formatIsapiUtcTime(_startDate),
+            endTimeText:
+                rec?.endTime ?? IsapiRecordingsService.formatIsapiUtcTime(_endDate),
+          );
+
+    setState(() {
+      _paused = false;
+      _rtspPosition = Duration.zero;
+      _rtspDuration = Duration.zero;
+      _osdTime = rec?.startTime ?? '';
+      _statusText = 'Opening RTSP playback…';
+    });
+
+    try {
+      final player = Player(
+        configuration: const PlayerConfiguration(
+          bufferSize: 8 * 1024 * 1024,
+        ),
+      );
+      final platform = player.platform;
+      if (platform is NativePlayer) {
+        for (final entry in const {
+          'rtsp-transport': 'tcp',
+          'network-timeout': '15',
+          'hwdec': 'auto-safe',
+        }.entries) {
+          try {
+            await platform.setProperty(entry.key, entry.value);
+          } catch (_) {}
+        }
+      }
+      if (_disposed) {
+        await player.dispose();
+        return;
+      }
+
+      final controller = VideoController(player);
+      _rtspPlayer = player;
+      _rtspVideoController = controller;
+
+      _rtspSubs.add(
+        player.stream.position.listen((pos) {
+          if (mounted) setState(() => _rtspPosition = pos);
+        }),
+      );
+      _rtspSubs.add(
+        player.stream.duration.listen((dur) {
+          if (mounted) setState(() => _rtspDuration = dur);
+        }),
+      );
+      _rtspSubs.add(
+        player.stream.error.listen((err) {
+          if (mounted && err.isNotEmpty) {
+            setState(() => _statusText = 'Playback error: $err');
+          }
+        }),
+      );
+      _rtspSubs.add(
+        player.stream.completed.listen((done) {
+          if (mounted && done) {
+            setState(() => _statusText = 'Playback finished.');
+          }
+        }),
+      );
+
+      await player.setRate(_speed);
+      await player.open(Media(playbackUrl), play: true);
+      if (mounted) {
+        setState(() => _statusText = 'Playing (RTSP)');
+      }
+    } catch (err) {
+      await _disposeRtspPlayer();
+      if (mounted) setState(() => _statusText = 'Playback error: $err');
+    }
+  }
+
+  Future<void> _startSdkPlayback({
+    HikvisionRecording? rec,
+    int positionPercent = 0,
+  }) async {
     final worker = HikvisionSdkStreamWorker(
       channel: rec?.channel ?? _selectedChannel,
       config: widget.controller.config,
@@ -144,15 +285,15 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
       endTime: rec?.endTime ?? _formatDvrTime(_endDate),
       streamType: rec?.streamType ?? 0,
       playbackPositionPercent: positionPercent.clamp(0, 99),
-      playbackSpeedSteps: _speedToSteps[_speed] ?? 0,
+      playbackSpeedSteps: _speedToSdkSteps[_speed] ?? 0,
       onFrame: (_, img, _, _) {
         if (!mounted) {
           img.dispose();
           return;
         }
         setState(() {
-          _currentFrame?.dispose();
-          _currentFrame = img;
+          _sdkFrame?.dispose();
+          _sdkFrame = img;
         });
       },
       onStatus: (_, status, _) {
@@ -161,7 +302,7 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
       onFps: (_, _) {},
       onLog: widget.controller.appendLog,
       onPlaybackProgress: (pct) {
-        if (mounted) setState(() => _progressPercent = pct);
+        if (mounted) setState(() => _sdkProgressPercent = pct);
       },
       onPlaybackOsdTime: (osd) {
         if (mounted) setState(() => _osdTime = osd);
@@ -170,52 +311,130 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
         if (mounted) {
           setState(() {
             _statusText = msg;
-            _playbackWorker = null;
+            _sdkWorker = null;
           });
         }
       },
     )..targetFps = 30;
 
     setState(() {
-      _playbackWorker = worker;
+      _sdkWorker = worker;
       _paused = false;
-      _progressPercent = positionPercent;
+      _sdkProgressPercent = positionPercent;
       _osdTime = '';
     });
     worker.start();
   }
 
+  Future<void> _disposeRtspPlayer() async {
+    for (final sub in _rtspSubs) {
+      await sub.cancel();
+    }
+    _rtspSubs.clear();
+    final player = _rtspPlayer;
+    _rtspPlayer = null;
+    _rtspVideoController = null;
+    if (player != null) {
+      await player.dispose();
+    }
+  }
+
   Future<void> _stopPlayback() async {
-    final worker = _playbackWorker;
-    _playbackWorker = null;
+    await _disposeRtspPlayer();
+    final worker = _sdkWorker;
+    _sdkWorker = null;
     if (worker != null) {
       await worker.stop();
     }
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() {
+        _paused = false;
+      });
+    }
+  }
+
+  Future<void> _togglePause() async {
+    if (_rtspPlayer != null) {
+      setState(() => _paused = !_paused);
+      if (_paused) {
+        await _rtspPlayer!.pause();
+      } else {
+        await _rtspPlayer!.play();
+      }
+    } else if (_sdkWorker != null) {
+      setState(() {
+        _paused = !_paused;
+        _sdkWorker?.paused = _paused;
+      });
+    }
+  }
+
+  Future<void> _setSpeed(double nextSpeed) async {
+    setState(() => _speed = nextSpeed);
+    if (_rtspPlayer != null) {
+      await _rtspPlayer!.setRate(nextSpeed);
+    } else if (_sdkWorker != null) {
+      await _startPlayback(sdkPositionPercent: _sdkProgressPercent);
+    }
   }
 
   Future<void> _savePlaybackSnapshot() async {
-    final img = _currentFrame;
-    if (img == null) return;
-    final bytes = await SnapshotSaver.encodeUiImageAsPng(img);
-    if (bytes == null) return;
-    final path = await SnapshotSaver.saveImageBytes(
-      channel: _selectedChannel,
-      bytes: bytes,
-      extension: 'png',
-      width: img.width,
-      height: img.height,
-      configuredDirectory: widget.controller.settings.artifactDirectory,
-    );
-    widget.controller.showToast('Saved playback snapshot: $path');
+    try {
+      if (_rtspPlayer != null) {
+        final bytes = await _rtspPlayer!.screenshot(format: 'image/jpeg');
+        if (bytes == null || bytes.isEmpty) {
+          widget.controller.showToast('No playback frame available yet.');
+          return;
+        }
+        final path = await SnapshotSaver.saveImageBytes(
+          channel: _selectedChannel,
+          bytes: bytes,
+          extension: 'jpg',
+          overrideDirectory: widget.controller.snapshotDirectoryOverride,
+        );
+        widget.controller.showToast('Saved playback snapshot: $path');
+      } else if (_sdkFrame != null) {
+        final bytes = await SnapshotSaver.encodeUiImageAsPng(_sdkFrame!);
+        if (bytes == null) return;
+        final path = await SnapshotSaver.saveImageBytes(
+          channel: _selectedChannel,
+          bytes: bytes,
+          extension: 'png',
+          width: _sdkFrame!.width,
+          height: _sdkFrame!.height,
+          overrideDirectory: widget.controller.snapshotDirectoryOverride,
+        );
+        widget.controller.showToast('Saved playback snapshot: $path');
+      }
+    } catch (err) {
+      widget.controller.showToast('Snapshot failed: $err');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final dialogWidth = math.min(size.width * 0.9, 1080.0);
-    final dialogHeight = math.min(size.height * 0.85, 760.0);
+    final dialogWidth = math.min(size.width * 0.94, 1080.0);
+    final dialogHeight = math.min(size.height * 0.88, 760.0);
     final isNarrow = dialogWidth < 720;
+
+    final double sliderValue;
+    final double sliderMax;
+    final String timelineLabel;
+    if (_rtspPlayer != null && _rtspDuration.inSeconds > 0) {
+      sliderMax = _rtspDuration.inSeconds.toDouble();
+      sliderValue = _rtspPosition.inSeconds.toDouble().clamp(0, sliderMax);
+      timelineLabel =
+          '${_formatDuration(_rtspPosition)} / ${_formatDuration(_rtspDuration)}';
+    } else if (_sdkWorker != null) {
+      sliderMax = 100;
+      sliderValue = _sdkProgressPercent.toDouble().clamp(0, 100);
+      timelineLabel = '$_sdkProgressPercent%';
+    } else {
+      sliderMax = 100;
+      sliderValue = 0;
+      timelineLabel = '00:00';
+    }
 
     final segmentList = Container(
       decoration: BoxDecoration(
@@ -272,8 +491,15 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                if (_currentFrame != null)
-                  RawImage(image: _currentFrame, fit: BoxFit.contain)
+                if (_rtspVideoController != null)
+                  Video(
+                    controller: _rtspVideoController!,
+                    controls: NoVideoControls,
+                    fit: BoxFit.contain,
+                    fill: Colors.black,
+                  )
+                else if (_sdkFrame != null)
+                  RawImage(image: _sdkFrame, fit: BoxFit.contain)
                 else
                   Center(
                     child: Padding(
@@ -301,7 +527,7 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                       child: Text(
                         _osdTime,
                         style: const TextStyle(
-                          fontSize: 12,
+                          fontSize: 11,
                           color: HikColors.sky,
                           fontFamily: 'monospace',
                         ),
@@ -312,72 +538,76 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Row(
           children: [
             Text(
-              '$_progressPercent%',
-              style: const TextStyle(fontSize: 12, color: HikColors.textSecondary),
+              timelineLabel,
+              style: const TextStyle(
+                fontSize: 11,
+                color: HikColors.textSecondary,
+                fontFamily: 'monospace',
+              ),
             ),
             Expanded(
               child: Slider(
-                value: _progressPercent.toDouble().clamp(0, 100),
+                value: sliderValue,
                 min: 0,
-                max: 100,
-                onChanged: (v) => setState(() => _progressPercent = v.round()),
-                onChangeEnd: (v) {
-                  if (_playbackWorker != null) {
-                    unawaited(_startPlayback(positionPercent: v.round()));
-                  }
-                },
+                max: sliderMax,
+                onChanged: _isPlaying
+                    ? (v) {
+                        if (_sdkWorker != null) {
+                          setState(() => _sdkProgressPercent = v.round());
+                        } else if (_rtspPlayer != null) {
+                          setState(() => _rtspPosition = Duration(seconds: v.round()));
+                        }
+                      }
+                    : null,
+                onChangeEnd: _isPlaying
+                    ? (v) {
+                        if (_rtspPlayer != null) {
+                          unawaited(_rtspPlayer!.seek(Duration(seconds: v.round())));
+                        } else if (_sdkWorker != null) {
+                          unawaited(_startPlayback(sdkPositionPercent: v.round()));
+                        }
+                      }
+                    : null,
               ),
             ),
           ],
         ),
         Wrap(
-          spacing: 8,
+          spacing: 6,
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             FilledButton.icon(
-              onPressed: () => _startPlayback(
-                positionPercent: _progressPercent < 99 ? _progressPercent : 0,
-              ),
+              onPressed: () => _startPlayback(),
               icon: const Icon(Icons.play_arrow, size: 18),
               label: const Text('Play'),
             ),
             OutlinedButton.icon(
-              onPressed: _playbackWorker == null
-                  ? null
-                  : () {
-                      setState(() {
-                        _paused = !_paused;
-                        _playbackWorker?.paused = _paused;
-                      });
-                    },
+              onPressed: _isPlaying ? _togglePause : null,
               icon: Icon(_paused ? Icons.play_arrow : Icons.pause, size: 18),
               label: Text(_paused ? 'Resume' : 'Pause'),
             ),
             OutlinedButton.icon(
-              onPressed: _playbackWorker == null ? null : _stopPlayback,
+              onPressed: _isPlaying ? _stopPlayback : null,
               icon: const Icon(Icons.stop, size: 18),
               label: const Text('Stop'),
             ),
             DropdownButton<double>(
               value: _speed,
+              isDense: true,
               items: const [0.25, 0.5, 1.0, 2.0, 4.0]
                   .map((s) => DropdownMenuItem(value: s, child: Text('${s}x')))
                   .toList(),
               onChanged: (v) {
-                if (v == null) return;
-                setState(() => _speed = v);
-                if (_playbackWorker != null) {
-                  unawaited(_startPlayback(positionPercent: _progressPercent));
-                }
+                if (v != null) unawaited(_setSpeed(v));
               },
             ),
             OutlinedButton.icon(
-              onPressed: _currentFrame == null ? null : _savePlaybackSnapshot,
+              onPressed: _isPlaying ? _savePlaybackSnapshot : null,
               icon: const Icon(Icons.camera_alt, size: 16),
               label: const Text('Snapshot'),
             ),
@@ -387,12 +617,12 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
     );
 
     return Dialog(
-      insetPadding: const EdgeInsets.all(16),
+      insetPadding: const EdgeInsets.all(12),
       child: SizedBox(
         width: dialogWidth,
         height: dialogHeight,
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -400,11 +630,13 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                 children: [
                   const Icon(Icons.history, color: HikColors.sky),
                   const SizedBox(width: 8),
-                  const Text(
-                    'DVR Recordings Playback',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  const Expanded(
+                    child: Text(
+                      'DVR Recordings Playback',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  const Spacer(),
                   IconButton(
                     icon: const Icon(Icons.close),
                     onPressed: () => Navigator.of(context).pop(),
@@ -428,6 +660,24 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                       if (v != null) setState(() => _selectedChannel = v);
                     },
                   ),
+                  if (Platform.isLinux)
+                    DropdownButton<RecordingSource>(
+                      value: _searchMode,
+                      isDense: true,
+                      items: const [
+                        DropdownMenuItem(
+                          value: RecordingSource.isapi,
+                          child: Text('ISAPI / RTSP'),
+                        ),
+                        DropdownMenuItem(
+                          value: RecordingSource.sdk,
+                          child: Text('Hikvision SDK'),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _searchMode = v);
+                      },
+                    ),
                   OutlinedButton.icon(
                     onPressed: () => _pickDateTime(isStart: true),
                     icon: const Icon(Icons.calendar_today, size: 14),

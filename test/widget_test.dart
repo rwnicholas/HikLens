@@ -9,15 +9,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('mobile layout: settings validation, save, camera picker & events sheet',
+  testWidgets('mobile layout has full unified action parity (Snapshot, Record, Recordings, Events, Fullscreen, Settings)',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
-    final controller = HikLensController(
-      SettingsRepository(prefs),
-      steamDeckModeOverride: false,
-      enableGamepadReader: false,
-    );
+    final controller = HikLensController(SettingsRepository(prefs));
     addTearDown(controller.dispose);
 
     tester.view.physicalSize = const Size(390, 844);
@@ -28,7 +24,17 @@ void main() {
     await tester.pump();
 
     expect(find.text('HikLens'), findsOneWidget);
-    expect(find.text('Configure your Hikvision DVR'), findsOneWidget);
+    expect(find.byTooltip('Save Snapshot'), findsOneWidget);
+    expect(find.byTooltip('Record MP4'), findsOneWidget);
+    expect(find.byTooltip('DVR Recordings Playback'), findsOneWidget);
+
+    // Open DVR Recordings dialog on mobile and verify zero overflow.
+    await tester.tap(find.byTooltip('DVR Recordings Playback'));
+    await tester.pumpAndSettle();
+    expect(find.text('DVR Recordings Playback'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
 
     // Open Settings and test validation error on empty IP.
     await tester.tap(find.text('Open Settings'));
@@ -39,18 +45,33 @@ void main() {
     await tester.pump();
     expect(find.text('DVR IP address is required.'), findsOneWidget);
 
-    // Close Settings and open Mobile Events bottom sheet.
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('Motion Events'));
+    // Scroll horizontally and open Mobile Events bottom sheet via quick bar chip.
+    await tester.ensureVisible(find.text('Events (0)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Events (0)'));
     await tester.pumpAndSettle();
     expect(find.text('Activity & Motion'), findsOneWidget);
     expect(find.text('Motion AlertStream'), findsOneWidget);
     expect(find.text('Save on Motion'), findsOneWidget);
+    await tester.tap(find.byTooltip('Hide Events Panel'));
+    await tester.pumpAndSettle();
+
+    // Toggle immersive fullscreen on mobile and verify exit-fullscreen button appears.
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fullscreen'));
+    await tester.pumpAndSettle();
+    expect(controller.isFullscreen, isTrue);
+    expect(find.byTooltip('Exit Fullscreen'), findsOneWidget);
+    await tester.tap(find.byTooltip('Exit Fullscreen'));
+    await tester.pumpAndSettle();
+    expect(controller.isFullscreen, isFalse);
   });
 
-  testWidgets('desktop wide layout: keyboard shortcuts continue working after clicking toolbar',
+  testWidgets('desktop wide layout: unified toolbar and keyboard shortcuts after clicking toolbar',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -61,11 +82,7 @@ void main() {
         visibleChannels: [1, 2, 3, 4],
       ),
     );
-    final controller = HikLensController(
-      repo,
-      steamDeckModeOverride: false,
-      enableGamepadReader: false,
-    );
+    final controller = HikLensController(repo);
     addTearDown(controller.dispose);
 
     tester.view.physicalSize = const Size(1280, 800);
@@ -77,8 +94,8 @@ void main() {
 
     expect(find.text('Activity & Motion'), findsOneWidget);
     expect(find.text('Cameras (4)'), findsOneWidget);
+    expect(find.byTooltip('DVR Recordings Playback (P)'), findsOneWidget);
 
-    // Click a toolbar button (which shifts focus onto the button), then test shortcuts!
     await tester.tap(find.byTooltip('Pause (Space)'));
     await tester.pump();
     expect(controller.paused, isTrue);
@@ -95,7 +112,6 @@ void main() {
     await tester.pump();
     expect(controller.focusedChannel, isNull);
 
-    // Open Camera Picker and verify Apply disables when all cameras unchecked.
     await tester.tap(find.text('Cameras (4)'));
     await tester.pumpAndSettle();
     expect(find.text('Grid Cameras'), findsOneWidget);
@@ -110,11 +126,7 @@ void main() {
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
-    final controller = HikLensController(
-      SettingsRepository(prefs),
-      steamDeckModeOverride: false,
-      enableGamepadReader: false,
-    );
+    final controller = HikLensController(SettingsRepository(prefs));
     addTearDown(controller.dispose);
 
     tester.view.physicalSize = const Size(640, 480);
