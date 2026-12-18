@@ -1,0 +1,9 @@
+# Enforce LF line endings for Linux packaging, shell scripts, and desktop files
+*.sh text eol=lf
+*.desktop text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+Makefile text eol=lf
+AppRun text eol=lf
+hiklens-wrapper text eol=lf
+gradlew text eol=lf

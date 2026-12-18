@@ -3,11 +3,18 @@ set -eu
 
 PROJECT_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 TOOLS_DIR="$PROJECT_ROOT/.appimage-tools"
-BUILD_DIR="$PROJECT_ROOT/.appimage-build"
+BUILD_DIR="${APPIMAGE_BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/hiklens-appimage.XXXXXX")}"
 OUTPUT_DIR="$PROJECT_ROOT/dist"
 APPDIR="$BUILD_DIR/AppDir"
 OUTPUT="$OUTPUT_DIR/HikLens-x86_64.AppImage"
 BUNDLE_DIR="${FLUTTER_LINUX_BUNDLE:-$PROJECT_ROOT/build/linux/x64/release/bundle}"
+
+cleanup() {
+    if [ -z "${APPIMAGE_BUILD_DIR:-}" ]; then
+        rm -rf "$BUILD_DIR"
+    fi
+}
+trap cleanup EXIT INT TERM
 
 command -v curl >/dev/null 2>&1 || {
     echo "curl is required to download AppImage build tools." >&2
@@ -56,15 +63,22 @@ install -d "$APPDIR/usr/lib/hiklens"
 cp -a "$BUNDLE_DIR/." "$APPDIR/usr/lib/hiklens/"
 mv "$APPDIR/usr/lib/hiklens/hiklens" "$APPDIR/usr/lib/hiklens/HikLens"
 
-# Include hikvision-sdk helper source and prebuilt portable helper binary
+# Include hikvision-sdk helper source (portable-helper binary is built AFTER
+# linuxdeploy so linuxdeploy does not fail trying to bundle proprietary
+# libhcnetsdk.so / libPlayCtrl.so).
 install -d "$APPDIR/usr/lib/hiklens/hikvision-sdk"
 cp -a "$PROJECT_ROOT/hikvision-sdk/Makefile" "$PROJECT_ROOT/hikvision-sdk/sdk_stream_test.cpp" \
     "$APPDIR/usr/lib/hiklens/hikvision-sdk/"
-make -C "$PROJECT_ROOT/hikvision-sdk" portable-helper \
-    HELPER="$APPDIR/usr/lib/hiklens/hikvision_stream_helper"
 
-install -Dm755 "$PROJECT_ROOT/packaging/appimage/AppRun" "$APPDIR/AppRun"
-install -Dm644 "$PROJECT_ROOT/packaging/appimage/io.github.rwnicholas.HikLens.desktop" \
+# Normalize desktop file and AppRun to LF in case repo was checked out with CRLF on Windows.
+DESKTOP_FILE="$BUILD_DIR/io.github.rwnicholas.HikLens.desktop"
+APPRUN_FILE="$BUILD_DIR/AppRun"
+tr -d '\r' < "$PROJECT_ROOT/packaging/appimage/io.github.rwnicholas.HikLens.desktop" > "$DESKTOP_FILE"
+tr -d '\r' < "$PROJECT_ROOT/packaging/appimage/AppRun" > "$APPRUN_FILE"
+chmod +x "$APPRUN_FILE"
+
+install -Dm755 "$APPRUN_FILE" "$APPDIR/AppRun"
+install -Dm644 "$DESKTOP_FILE" \
     "$APPDIR/io.github.rwnicholas.HikLens.desktop"
 install -Dm644 "$PROJECT_ROOT/packaging/io.github.rwnicholas.HikLens.appdata.xml" \
     "$APPDIR/usr/share/metainfo/io.github.rwnicholas.HikLens.appdata.xml"
@@ -87,11 +101,16 @@ fi
 # Bundle libmpv and non-core shared libraries needed by Flutter/media_kit
 "$TOOLS_DIR/linuxdeploy-x86_64.AppImage" --appimage-extract-and-run \
     --appdir "$APPDIR" \
-    --custom-apprun "$PROJECT_ROOT/packaging/appimage/AppRun" \
-    --desktop-file "$PROJECT_ROOT/packaging/appimage/io.github.rwnicholas.HikLens.desktop" \
+    --custom-apprun "$APPRUN_FILE" \
+    --desktop-file "$DESKTOP_FILE" \
+    --icon-file "$PROJECT_ROOT/packaging/flatpak/io.github.rwnicholas.HikLens.svg" \
     --exclude-library=libfontconfig.so.1 \
     --exclude-library=libfreetype.so.6 \
-    --deploy-deps-only "$APPDIR/usr/lib/hiklens/lib"
+    --deploy-deps-only "$APPDIR/usr/lib/hiklens"
+
+# Build the portable Hikvision SDK helper AFTER linuxdeploy finishes.
+make -C "$PROJECT_ROOT/hikvision-sdk" portable-helper \
+    HELPER="$APPDIR/usr/lib/hiklens/hikvision_stream_helper"
 
 ARCH=x86_64 "$TOOLS_DIR/appimagetool-x86_64.AppImage" \
     --appimage-extract-and-run "$APPDIR" "$OUTPUT"
