@@ -79,8 +79,20 @@ class DvrConfig {
 
   bool get isConfigured => ip.trim().isNotEmpty && ip.trim() != defaultPlaceholderIp;
 
+  /// Formats the host safely for URI embedding (brackets bare IPv6 literals).
+  String get formattedHost {
+    final trimmed = ip.trim();
+    if (trimmed.contains(':') &&
+        !trimmed.startsWith('[') &&
+        !trimmed.endsWith(']')) {
+      return '[$trimmed]';
+    }
+    return trimmed;
+  }
+
   String snapshotUrl(int channel, {required bool maxResolution}) {
-    final base = 'http://$ip:$httpPort/ISAPI/Streaming/channels/${channel}01/picture';
+    final base =
+        'http://$formattedHost:$httpPort/ISAPI/Streaming/channels/${channel}01/picture';
     if (maxResolution) {
       return '$base?videoResolutionWidth=1920&videoResolutionHeight=1080';
     }
@@ -91,10 +103,11 @@ class DvrConfig {
     final creds = (username.isNotEmpty || password.isNotEmpty)
         ? '${Uri.encodeComponent(username)}:${Uri.encodeComponent(password)}@'
         : '';
-    return 'rtsp://$creds$ip:$rtspPort/Streaming/Channels/${channel}0$stream';
+    return 'rtsp://$creds$formattedHost:$rtspPort/Streaming/Channels/${channel}0$stream';
   }
 
-  String alertUrl() => 'http://$ip:$httpPort/ISAPI/Event/notification/alertStream';
+  String alertUrl() =>
+      'http://$formattedHost:$httpPort/ISAPI/Event/notification/alertStream';
 
   DvrConfig copyWith({
     String? ip,

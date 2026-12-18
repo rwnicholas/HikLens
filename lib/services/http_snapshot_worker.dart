@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../models/dvr_config.dart';
+import 'cancellable_delay.dart';
 import 'digest_http_client.dart';
 
 class HttpSnapshotFrame {
@@ -19,7 +20,7 @@ class HttpSnapshotFrame {
 }
 
 /// Polls Hikvision ISAPI JPEG snapshots using persistent HTTP Digest keep-alive
-/// sessions with selectable FPS and automatic exponential backoff.
+/// sessions with selectable FPS, image validation, and cancellable backoff.
 class HttpSnapshotWorker {
   HttpSnapshotWorker({
     required this.channel,
@@ -44,6 +45,7 @@ class HttpSnapshotWorker {
 
   bool _running = false;
   final List<DigestHttpClient> _clients = [];
+  final List<CancellableDelay> _delays = [];
   Timer? _fpsTimer;
   int _framesCounted = 0;
   DateTime _lastFpsTick = DateTime.now();
@@ -60,7 +62,7 @@ class HttpSnapshotWorker {
       final now = DateTime.now();
       final elapsedSec = now.difference(_lastFpsTick).inMilliseconds / 1000.0;
       if (elapsedSec >= 0.9) {
-        final fps = (_framesCounted / elapsedSec);
+        final fps = _framesCounted / elapsedSec;
         onFps(channel, double.parse(fps.toStringAsFixed(1)));
         _framesCounted = 0;
         _lastFpsTick = now;
@@ -72,8 +74,10 @@ class HttpSnapshotWorker {
         username: config.username,
         password: config.password,
       );
+      final delay = CancellableDelay();
       _clients.add(client);
-      unawaited(_runLoop(workerId, client));
+      _delays.add(delay);
+      unawaited(_runLoop(workerId, client, delay));
     }
   }
 
@@ -81,41 +85,49 @@ class HttpSnapshotWorker {
     _running = false;
     _fpsTimer?.cancel();
     _fpsTimer = null;
+    for (final delay in _delays) {
+      delay.cancel();
+    }
+    _delays.clear();
     for (final client in _clients) {
       client.close();
     }
     _clients.clear();
   }
 
-  Future<void> _runLoop(int workerId, DigestHttpClient client) async {
+  Future<void> _runLoop(
+    int workerId,
+    DigestHttpClient client,
+    CancellableDelay delay,
+  ) async {
     if (workerId > 0) {
-      await Future<void>.delayed(Duration(milliseconds: workerId * 80));
+      await delay.wait(Duration(milliseconds: workerId * 80));
     }
     var backoffMs = 500;
     var failureLogged = false;
 
     while (_running) {
       if (paused) {
-        await Future<void>.delayed(const Duration(milliseconds: 120));
+        await delay.wait(const Duration(milliseconds: 120));
         continue;
       }
       if (workerId > 0 && targetFps <= 5) {
-        await Future<void>.delayed(const Duration(milliseconds: 160));
+        await delay.wait(const Duration(milliseconds: 160));
         continue;
       }
 
       final maxRes = effectiveMaxResolution(qualityMode, isFocused: focused);
-      final uri = Uri.parse(config.snapshotUrl(channel, maxResolution: maxRes));
       final reqStart = DateTime.now();
 
       try {
+        final uri = Uri.parse(config.snapshotUrl(channel, maxResolution: maxRes));
         final response = await client.get(
           uri,
           timeout: const Duration(milliseconds: 2500),
         );
         if (!_running) break;
 
-        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+        if (response.statusCode == 200 && isValidImagePayload(response.bodyBytes)) {
           final bytes = response.bodyBytes;
           final dims = parseJpegDimensions(bytes);
           _framesCounted++;
@@ -130,6 +142,17 @@ class HttpSnapshotWorker {
             ),
           );
           onStatus(channel, 'Online', true);
+        } else if (response.statusCode == 200) {
+          onStatus(channel, 'Invalid image', false);
+          if (!failureLogged) {
+            onErrorLog(
+              channel,
+              'HTTP snapshot returned non-image data (${response.bodyBytes.length} bytes)',
+            );
+            failureLogged = true;
+          }
+          await delay.wait(Duration(milliseconds: backoffMs));
+          backoffMs = (backoffMs * 1.5).round().clamp(500, 4000);
         } else {
           onStatus(channel, 'HTTP ${response.statusCode}', false);
           if (!failureLogged) {
@@ -139,7 +162,7 @@ class HttpSnapshotWorker {
             );
             failureLogged = true;
           }
-          await Future<void>.delayed(Duration(milliseconds: backoffMs));
+          await delay.wait(Duration(milliseconds: backoffMs));
           backoffMs = (backoffMs * 1.5).round().clamp(500, 4000);
         }
       } catch (err) {
@@ -152,18 +175,45 @@ class HttpSnapshotWorker {
           );
           failureLogged = true;
         }
-        await Future<void>.delayed(Duration(milliseconds: backoffMs));
+        await delay.wait(Duration(milliseconds: backoffMs));
         backoffMs = (backoffMs * 1.5).round().clamp(500, 4000);
       }
 
+      if (!_running) break;
       final elapsedMs = DateTime.now().difference(reqStart).inMilliseconds;
       final workerCount = targetFps <= 5 ? 1 : 2;
       final clampedFps = targetFps.clamp(1, 30);
       final targetGapMs = ((workerCount * 1000) / clampedFps).round();
       if (elapsedMs < targetGapMs) {
-        await Future<void>.delayed(Duration(milliseconds: targetGapMs - elapsedMs));
+        await delay.wait(Duration(milliseconds: targetGapMs - elapsedMs));
       }
     }
+  }
+
+  /// Verifies that the payload begins with a valid JPEG (SOI + EOI) or PNG
+  /// signature so HTML/XML error pages served with HTTP 200 never crash the UI.
+  static bool isValidImagePayload(Uint8List bytes) {
+    if (bytes.length < 8) return false;
+    // JPEG SOI (FF D8) and EOI (FF D9)
+    if (bytes[0] == 0xFF && bytes[1] == 0xD8) {
+      // Allow trailing padding bytes after EOI that some DVRs emit.
+      final tailStart = bytes.length > 64 ? bytes.length - 64 : 2;
+      for (var i = bytes.length - 2; i >= tailStart; i--) {
+        if (bytes[i] == 0xFF && bytes[i + 1] == 0xD9) {
+          return true;
+        }
+      }
+      return false;
+    }
+    // PNG signature (89 50 4E 47 0D 0A 1A 0A)
+    return bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A;
   }
 
   /// Fast JPEG SOF header dimension parser (avoids full software decode just to read WxH).

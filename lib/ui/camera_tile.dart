@@ -246,6 +246,12 @@ class CameraTile extends StatelessWidget {
         gaplessPlayback: true,
         fit: BoxFit.contain,
         filterQuality: FilterQuality.medium,
+        errorBuilder: (_, _, _) => Center(
+          child: Text(
+            'Cam ${tile.channel}: Invalid frame',
+            style: const TextStyle(color: HikColors.textMuted, fontSize: 12),
+          ),
+        ),
       );
       return isFocused
           ? InteractiveViewer(minScale: 1, maxScale: 4, child: Center(child: img))

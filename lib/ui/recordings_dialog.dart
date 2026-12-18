@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
@@ -212,10 +213,184 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final dialogWidth = math.min(size.width * 0.9, 1080.0);
+    final dialogHeight = math.min(size.height * 0.85, 760.0);
+    final isNarrow = dialogWidth < 720;
+
+    final segmentList = Container(
+      decoration: BoxDecoration(
+        color: HikColors.background,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: HikColors.border),
+      ),
+      child: _recordings.isEmpty
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: Text(
+                  'Search to list recorded segments from the DVR.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: HikColors.textMuted, fontSize: 12),
+                ),
+              ),
+            )
+          : ListView.separated(
+              itemCount: _recordings.length,
+              separatorBuilder: (_, _) => const Divider(height: 1),
+              itemBuilder: (context, index) {
+                final rec = _recordings[index];
+                final selected = _selectedRecording == rec;
+                return ListTile(
+                  dense: true,
+                  selected: selected,
+                  selectedTileColor: HikColors.blue.withValues(alpha: 0.25),
+                  title: Text(rec.startTime, style: const TextStyle(fontSize: 12)),
+                  subtitle: Text(
+                    '${rec.fileTypeLabel} • ${rec.formattedSize}',
+                    style: const TextStyle(fontSize: 11, color: HikColors.textMuted),
+                  ),
+                  onTap: () => setState(() => _selectedRecording = rec),
+                  onLongPress: () {
+                    setState(() => _selectedRecording = rec);
+                    unawaited(_startPlayback());
+                  },
+                );
+              },
+            ),
+    );
+
+    final playbackPane = Column(
+      children: [
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: Colors.black,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: HikColors.border),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (_currentFrame != null)
+                  RawImage(image: _currentFrame, fit: BoxFit.contain)
+                else
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Text(
+                        _statusText,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: HikColors.textSecondary,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_osdTime.isNotEmpty)
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xC00B0E14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        _osdTime,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: HikColors.sky,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Text(
+              '$_progressPercent%',
+              style: const TextStyle(fontSize: 12, color: HikColors.textSecondary),
+            ),
+            Expanded(
+              child: Slider(
+                value: _progressPercent.toDouble().clamp(0, 100),
+                min: 0,
+                max: 100,
+                onChanged: (v) => setState(() => _progressPercent = v.round()),
+                onChangeEnd: (v) {
+                  if (_playbackWorker != null) {
+                    unawaited(_startPlayback(positionPercent: v.round()));
+                  }
+                },
+              ),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilledButton.icon(
+              onPressed: () => _startPlayback(
+                positionPercent: _progressPercent < 99 ? _progressPercent : 0,
+              ),
+              icon: const Icon(Icons.play_arrow, size: 18),
+              label: const Text('Play'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _playbackWorker == null
+                  ? null
+                  : () {
+                      setState(() {
+                        _paused = !_paused;
+                        _playbackWorker?.paused = _paused;
+                      });
+                    },
+              icon: Icon(_paused ? Icons.play_arrow : Icons.pause, size: 18),
+              label: Text(_paused ? 'Resume' : 'Pause'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _playbackWorker == null ? null : _stopPlayback,
+              icon: const Icon(Icons.stop, size: 18),
+              label: const Text('Stop'),
+            ),
+            DropdownButton<double>(
+              value: _speed,
+              items: const [0.25, 0.5, 1.0, 2.0, 4.0]
+                  .map((s) => DropdownMenuItem(value: s, child: Text('${s}x')))
+                  .toList(),
+              onChanged: (v) {
+                if (v == null) return;
+                setState(() => _speed = v);
+                if (_playbackWorker != null) {
+                  unawaited(_startPlayback(positionPercent: _progressPercent));
+                }
+              },
+            ),
+            OutlinedButton.icon(
+              onPressed: _currentFrame == null ? null : _savePlaybackSnapshot,
+              icon: const Icon(Icons.camera_alt, size: 16),
+              label: const Text('Snapshot'),
+            ),
+          ],
+        ),
+      ],
+    );
+
     return Dialog(
+      insetPadding: const EdgeInsets.all(16),
       child: SizedBox(
-        width: (size.width * 0.85).clamp(480, 1080),
-        height: (size.height * 0.82).clamp(460, 760),
+        width: dialogWidth,
+        height: dialogHeight,
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Column(
@@ -236,14 +411,15 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Wrap(
                 spacing: 8,
-                runSpacing: 8,
+                runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   DropdownButton<int>(
                     value: _selectedChannel,
+                    isDense: true,
                     items: [
                       for (final ch in widget.controller.config.channels)
                         DropdownMenuItem(value: ch, child: Text('Cam $ch')),
@@ -254,12 +430,12 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                   ),
                   OutlinedButton.icon(
                     onPressed: () => _pickDateTime(isStart: true),
-                    icon: const Icon(Icons.calendar_today, size: 15),
+                    icon: const Icon(Icons.calendar_today, size: 14),
                     label: Text('From: ${_formatDvrTime(_startDate)}'),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => _pickDateTime(isStart: false),
-                    icon: const Icon(Icons.calendar_today, size: 15),
+                    icon: const Icon(Icons.calendar_today, size: 14),
                     label: Text('To: ${_formatDvrTime(_endDate)}'),
                   ),
                   FilledButton.icon(
@@ -275,225 +451,39 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Expanded(
-                child: Row(
-                  children: [
-                    // Segment list
-                    SizedBox(
-                      width: 280,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: HikColors.background,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: HikColors.border),
-                        ),
-                        child: _recordings.isEmpty
-                            ? const Center(
-                                child: Padding(
-                                  padding: EdgeInsets.all(12),
-                                  child: Text(
-                                    'Search to list recorded segments from the DVR.',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      color: HikColors.textMuted,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                              )
-                            : ListView.separated(
-                                itemCount: _recordings.length,
-                                separatorBuilder: (_, _) =>
-                                    const Divider(height: 1),
-                                itemBuilder: (context, index) {
-                                  final rec = _recordings[index];
-                                  final selected = _selectedRecording == rec;
-                                  return ListTile(
-                                    dense: true,
-                                    selected: selected,
-                                    selectedTileColor:
-                                        HikColors.blue.withValues(alpha: 0.25),
-                                    title: Text(
-                                      rec.startTime,
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                    subtitle: Text(
-                                      '${rec.fileTypeLabel} • ${rec.formattedSize}',
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        color: HikColors.textMuted,
-                                      ),
-                                    ),
-                                    onTap: () =>
-                                        setState(() => _selectedRecording = rec),
-                                    onLongPress: () {
-                                      setState(() => _selectedRecording = rec);
-                                      unawaited(_startPlayback());
-                                    },
-                                  );
-                                },
-                              ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    // Playback viewport
-                    Expanded(
-                      child: Column(
-                        children: [
-                          Expanded(
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: Colors.black,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: HikColors.border),
-                              ),
-                              clipBehavior: Clip.antiAlias,
-                              child: Stack(
-                                fit: StackFit.expand,
+                child: isNarrow
+                    ? LayoutBuilder(
+                        builder: (context, constraints) {
+                          if (constraints.maxHeight < 280) {
+                            return SingleChildScrollView(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  if (_currentFrame != null)
-                                    RawImage(
-                                      image: _currentFrame,
-                                      fit: BoxFit.contain,
-                                    )
-                                  else
-                                    Center(
-                                      child: Text(
-                                        _statusText,
-                                        textAlign: TextAlign.center,
-                                        style: const TextStyle(
-                                          color: HikColors.textSecondary,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                    ),
-                                  if (_osdTime.isNotEmpty)
-                                    Positioned(
-                                      top: 8,
-                                      left: 8,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 4,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xC00B0E14),
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        child: Text(
-                                          _osdTime,
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            color: HikColors.sky,
-                                            fontFamily: 'monospace',
-                                          ),
-                                        ),
-                                      ),
-                                    ),
+                                  SizedBox(height: 90, child: segmentList),
+                                  const SizedBox(height: 8),
+                                  SizedBox(height: 240, child: playbackPane),
                                 ],
                               ),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
+                            );
+                          }
+                          return Column(
                             children: [
-                              Text(
-                                '$_progressPercent%',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: HikColors.textSecondary,
-                                ),
-                              ),
-                              Expanded(
-                                child: Slider(
-                                  value: _progressPercent.toDouble().clamp(0, 100),
-                                  min: 0,
-                                  max: 100,
-                                  onChanged: (v) =>
-                                      setState(() => _progressPercent = v.round()),
-                                  onChangeEnd: (v) {
-                                    if (_playbackWorker != null) {
-                                      unawaited(
-                                        _startPlayback(positionPercent: v.round()),
-                                      );
-                                    }
-                                  },
-                                ),
-                              ),
+                              SizedBox(height: 96, child: segmentList),
+                              const SizedBox(height: 8),
+                              Expanded(child: playbackPane),
                             ],
-                          ),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              FilledButton.icon(
-                                onPressed: () => _startPlayback(
-                                  positionPercent: _progressPercent < 99
-                                      ? _progressPercent
-                                      : 0,
-                                ),
-                                icon: const Icon(Icons.play_arrow, size: 18),
-                                label: const Text('Play'),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: _playbackWorker == null
-                                    ? null
-                                    : () {
-                                        setState(() {
-                                          _paused = !_paused;
-                                          _playbackWorker?.paused = _paused;
-                                        });
-                                      },
-                                icon: Icon(
-                                  _paused ? Icons.play_arrow : Icons.pause,
-                                  size: 18,
-                                ),
-                                label: Text(_paused ? 'Resume' : 'Pause'),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed:
-                                    _playbackWorker == null ? null : _stopPlayback,
-                                icon: const Icon(Icons.stop, size: 18),
-                                label: const Text('Stop'),
-                              ),
-                              DropdownButton<double>(
-                                value: _speed,
-                                items: const [0.25, 0.5, 1.0, 2.0, 4.0]
-                                    .map(
-                                      (s) => DropdownMenuItem(
-                                        value: s,
-                                        child: Text('${s}x'),
-                                      ),
-                                    )
-                                    .toList(),
-                                onChanged: (v) {
-                                  if (v == null) return;
-                                  setState(() => _speed = v);
-                                  if (_playbackWorker != null) {
-                                    unawaited(
-                                      _startPlayback(
-                                        positionPercent: _progressPercent,
-                                      ),
-                                    );
-                                  }
-                                },
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: _currentFrame == null
-                                    ? null
-                                    : _savePlaybackSnapshot,
-                                icon: const Icon(Icons.camera_alt, size: 16),
-                                label: const Text('Snapshot'),
-                              ),
-                            ],
-                          ),
+                          );
+                        },
+                      )
+                    : Row(
+                        children: [
+                          SizedBox(width: 280, child: segmentList),
+                          const SizedBox(width: 12),
+                          Expanded(child: playbackPane),
                         ],
                       ),
-                    ),
-                  ],
-                ),
               ),
             ],
           ),

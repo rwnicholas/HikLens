@@ -36,21 +36,45 @@ class _RtspCameraViewState extends State<RtspCameraView> {
   int _height = 0;
   bool _hasVideo = false;
   bool _disposed = false;
+  String? _openedUrl;
 
   @override
   void initState() {
     super.initState();
-    _initPlayer();
+    unawaited(_initPlayer());
   }
 
   @override
   void didUpdateWidget(covariant RtspCameraView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.rtspUrl != widget.rtspUrl) {
-      _openStream();
+    if (oldWidget.rtspUrl != widget.rtspUrl && _player != null) {
+      unawaited(_openStream());
     }
-    if (oldWidget.paused != widget.paused) {
+    if (oldWidget.paused != widget.paused && _player != null) {
       _applyPausedState();
+    }
+  }
+
+  /// Defers status notifications off the synchronous build/initState/didUpdateWidget
+  /// frame to guarantee `notifyListeners()` never runs during a Flutter build phase.
+  void _notifyStatus(String status, bool isOnline, int width, int height) {
+    if (_disposed) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_disposed) {
+        widget.onStatusChanged(status, isOnline, width, height);
+      }
+    });
+  }
+
+  Future<void> _setMpvPropertySafe(
+    NativePlayer platform,
+    String key,
+    String value,
+  ) async {
+    try {
+      await platform.setProperty(key, value);
+    } catch (_) {
+      // Gracefully ignore properties unsupported by a given libmpv version.
     }
   }
 
@@ -62,16 +86,25 @@ class _RtspCameraViewState extends State<RtspCameraView> {
           muted: true,
         ),
       );
+      if (_disposed) {
+        await player.dispose();
+        return;
+      }
 
-      // Low-latency RTSP-over-TCP mpv properties (gracefully ignored if unsupported).
+      // Low-latency RTSP-over-TCP mpv properties (FFmpeg 5/6/7/8+ safe).
       final platform = player.platform;
       if (platform is NativePlayer) {
-        await platform.setProperty('rtsp-transport', 'tcp');
-        await platform.setProperty('profile', 'low-latency');
-        await platform.setProperty('cache', 'no');
-        await platform.setProperty('demuxer-lavf-o', 'rtsp_transport=tcp,stimeout=15000000');
-        await platform.setProperty('hwdec', 'auto-safe');
-        await platform.setProperty('untimed', 'yes');
+        await _setMpvPropertySafe(platform, 'rtsp-transport', 'tcp');
+        await _setMpvPropertySafe(platform, 'network-timeout', '15');
+        await _setMpvPropertySafe(platform, 'profile', 'low-latency');
+        await _setMpvPropertySafe(platform, 'cache', 'no');
+        await _setMpvPropertySafe(platform, 'hwdec', 'auto-safe');
+        await _setMpvPropertySafe(platform, 'untimed', 'yes');
+      }
+
+      if (_disposed) {
+        await player.dispose();
+        return;
       }
 
       final controller = VideoController(player);
@@ -90,7 +123,7 @@ class _RtspCameraViewState extends State<RtspCameraView> {
           _width = w;
           if (_height > 0) {
             _hasVideo = true;
-            widget.onStatusChanged('Online (RTSP)', true, _width, _height);
+            _notifyStatus('Online (RTSP)', true, _width, _height);
             if (mounted) setState(() {});
           }
         }),
@@ -101,7 +134,21 @@ class _RtspCameraViewState extends State<RtspCameraView> {
           _height = h;
           if (_width > 0) {
             _hasVideo = true;
-            widget.onStatusChanged('Online (RTSP)', true, _width, _height);
+            _notifyStatus('Online (RTSP)', true, _width, _height);
+            if (mounted) setState(() {});
+          }
+        }),
+      );
+      _subs.add(
+        player.stream.videoParams.listen((params) {
+          if (_disposed) return;
+          final w = params.w ?? 0;
+          final h = params.h ?? 0;
+          if (w > 0 && h > 0) {
+            _width = w;
+            _height = h;
+            _hasVideo = true;
+            _notifyStatus('Online (RTSP)', true, _width, _height);
             if (mounted) setState(() {});
           }
         }),
@@ -111,7 +158,7 @@ class _RtspCameraViewState extends State<RtspCameraView> {
           if (_disposed) return;
           if (isPlaying && !widget.paused) {
             _hasVideo = true;
-            widget.onStatusChanged('Online (RTSP)', true, _width, _height);
+            _notifyStatus('Online (RTSP)', true, _width, _height);
             if (mounted) setState(() {});
           }
         }),
@@ -120,7 +167,7 @@ class _RtspCameraViewState extends State<RtspCameraView> {
         player.stream.error.listen((err) {
           if (_disposed || err.isEmpty) return;
           _hasVideo = false;
-          widget.onStatusChanged('RTSP reconnecting…', false, _width, _height);
+          _notifyStatus('RTSP reconnecting…', false, _width, _height);
           _scheduleReconnect();
           if (mounted) setState(() {});
         }),
@@ -129,7 +176,7 @@ class _RtspCameraViewState extends State<RtspCameraView> {
         player.stream.completed.listen((completed) {
           if (_disposed || !completed || widget.paused) return;
           _hasVideo = false;
-          widget.onStatusChanged('RTSP reconnecting…', false, _width, _height);
+          _notifyStatus('RTSP reconnecting…', false, _width, _height);
           _scheduleReconnect();
         }),
       );
@@ -138,9 +185,9 @@ class _RtspCameraViewState extends State<RtspCameraView> {
         setState(() {});
       }
       await _openStream();
-    } catch (err) {
+    } catch (_) {
       if (!_disposed) {
-        widget.onStatusChanged('RTSP unavailable', false, 0, 0);
+        _notifyStatus('RTSP unavailable', false, 0, 0);
       }
     }
   }
@@ -149,16 +196,25 @@ class _RtspCameraViewState extends State<RtspCameraView> {
     final player = _player;
     if (player == null || _disposed) return;
     _reconnectTimer?.cancel();
+    final targetUrl = widget.rtspUrl;
+    _openedUrl = targetUrl;
     _hasVideo = false;
-    widget.onStatusChanged('Connecting RTSP…', false, _width, _height);
+    _notifyStatus('Connecting RTSP…', false, _width, _height);
     try {
       await player.open(
-        Media(widget.rtspUrl),
+        Media(targetUrl),
         play: !widget.paused,
       );
+      // If widget.rtspUrl changed while open() was awaiting, open the newer URL.
+      if (!_disposed && widget.rtspUrl != _openedUrl) {
+        unawaited(_openStream());
+      } else if (!_disposed && player.state.playing && !widget.paused) {
+        _hasVideo = true;
+        if (mounted) setState(() {});
+      }
     } catch (_) {
       if (!_disposed) {
-        widget.onStatusChanged('RTSP error', false, _width, _height);
+        _notifyStatus('RTSP error', false, _width, _height);
         _scheduleReconnect();
       }
     }
@@ -168,6 +224,7 @@ class _RtspCameraViewState extends State<RtspCameraView> {
     final player = _player;
     if (player == null || _disposed) return;
     if (widget.paused) {
+      _reconnectTimer?.cancel();
       unawaited(player.pause());
     } else {
       unawaited(player.play());

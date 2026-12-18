@@ -244,12 +244,22 @@ jobs:
             --build-name="$VERSION_NAME" \
             --build-number="$VERSION_CODE"
 
-      - name: Bundle libmpv into Flutter bundle for Flatpak
+      - name: Bundle libmpv and non-runtime deps into Flutter bundle for Flatpak
         run: |
           mkdir -p build/linux/x64/release/bundle/lib
           MPV_SO="$(ldconfig -p | awk '/libmpv\.so\.2/{print $NF; exit}')"
           if [ -n "$MPV_SO" ] && [ -f "$MPV_SO" ]; then
-            cp -L "$MPV_SO" build/linux/x64/release/bundle/lib/
+            cp -L "$MPV_SO" build/linux/x64/release/bundle/lib/libmpv.so.2
+            ldd "$MPV_SO" | awk '/=> \//{print $3}' | while read -r dep; do
+              base="$(basename "$dep")"
+              case "$base" in
+                libc.so*|libm.so*|libdl.so*|librt.so*|libpthread.so*|libgcc_s.so*|libstdc++.so*|ld-linux*|libGL*|libEGL*|libwayland*|libX11*|libxcb*|libdrm*|libgbm*|libgtk*|libgdk*|libglib*|libgobject*|libgio*|libcairo*|libpango*|libfontconfig*|libfreetype*|libharfbuzz*|libz.so*|libdbus*|libpulse*|libasound*|libpipewire*)
+                  ;;
+                *)
+                  [ -f "$dep" ] && cp -Ln "$dep" "build/linux/x64/release/bundle/lib/$base" || true
+                  ;;
+              esac
+            done
           fi
 
       - name: Install Flathub runtime and SDK

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../models/dvr_config.dart';
+import 'cancellable_delay.dart';
 import 'digest_http_client.dart';
 
 /// Connects to Hikvision ISAPI `/ISAPI/Event/notification/alertStream` and emits
@@ -20,31 +21,34 @@ class AlertStreamClient {
   static const String _closingTag = '</EventNotificationAlert>';
   static final RegExp _channelRegex = RegExp(r'<channelID>(\d+)</channelID>');
 
+  final CancellableDelay _delay = CancellableDelay();
   bool _running = false;
   DigestHttpClient? _client;
 
   void start() {
     if (_running) return;
     _running = true;
-    _client = DigestHttpClient(
-      username: config.username,
-      password: config.password,
-    );
+    _delay.reset();
     unawaited(_runLoop());
   }
 
   void stop() {
     _running = false;
+    _delay.cancel();
     _client?.close();
     _client = null;
   }
 
   Future<void> _runLoop() async {
-    final uri = Uri.parse(config.alertUrl());
     while (_running) {
-      final client = _client;
-      if (client == null) break;
+      final client = DigestHttpClient(
+        username: config.username,
+        password: config.password,
+      );
+      _client = client;
+
       try {
+        final uri = Uri.parse(config.alertUrl());
         onStatus('Connecting to AlertStream…');
         final response = await client.sendStreamingGet(
           uri,
@@ -55,14 +59,17 @@ class AlertStreamClient {
         if (response.statusCode != 200) {
           await response.stream.drain<void>();
           onStatus('AlertStream HTTP ${response.statusCode}');
-          await Future<void>.delayed(const Duration(seconds: 5));
+          client.close();
+          _client = null;
+          await _delay.wait(const Duration(seconds: 5));
           continue;
         }
 
         onStatus('AlertStream Active');
         final buffer = StringBuffer();
 
-        await for (final chunk in response.stream.timeout(const Duration(seconds: 20))) {
+        await for (final chunk
+            in response.stream.timeout(const Duration(seconds: 20))) {
           if (!_running) break;
           if (chunk.isEmpty) continue;
           buffer.write(latin1.decode(chunk, allowInvalid: true));
@@ -89,12 +96,16 @@ class AlertStreamClient {
           }
         }
       } on TimeoutException {
-        // Normal keep-alive read timeout; quietly reconnect.
-        if (_running) continue;
+        // Normal keep-alive read timeout; close socket and reconnect cleanly.
       } catch (_) {
         if (!_running) break;
         onStatus('AlertStream reconnecting…');
-        await Future<void>.delayed(const Duration(seconds: 3));
+        await _delay.wait(const Duration(seconds: 3));
+      } finally {
+        client.close();
+        if (identical(_client, client)) {
+          _client = null;
+        }
       }
     }
   }

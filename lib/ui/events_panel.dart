@@ -13,6 +13,8 @@ class EventsPanel extends StatelessWidget {
     required this.autoSaveOnMotion,
     required this.onAutoSaveChanged,
     required this.onClear,
+    this.alertsEnabled,
+    this.onAlertsEnabledChanged,
     this.onClose,
   });
 
@@ -21,6 +23,8 @@ class EventsPanel extends StatelessWidget {
   final bool autoSaveOnMotion;
   final ValueChanged<bool> onAutoSaveChanged;
   final VoidCallback onClear;
+  final bool? alertsEnabled;
+  final ValueChanged<bool>? onAlertsEnabledChanged;
   final VoidCallback? onClose;
 
   @override
@@ -83,6 +87,17 @@ class EventsPanel extends StatelessWidget {
               ],
             ),
           ),
+          if (alertsEnabled != null && onAlertsEnabledChanged != null)
+            SwitchListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+              title: const Text(
+                'Motion AlertStream',
+                style: TextStyle(fontSize: 12, color: HikColors.textPrimary),
+              ),
+              value: alertsEnabled!,
+              onChanged: onAlertsEnabledChanged,
+            ),
           SwitchListTile(
             dense: true,
             contentPadding: const EdgeInsets.symmetric(horizontal: 12),

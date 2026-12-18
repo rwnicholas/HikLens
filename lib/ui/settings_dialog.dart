@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -79,14 +80,19 @@ class _SettingsDialogState extends State<SettingsDialog> {
   }
 
   Future<void> _buildVerifyHelper() async {
+    final sdkDir = _sdkDirCtrl.text.trim();
+    if (sdkDir.isEmpty) {
+      setState(() {
+        _sdkStatusMsg = 'Error: Select the extracted Hikvision Linux SDK directory first.';
+      });
+      return;
+    }
     setState(() {
       _buildingHelper = true;
       _sdkStatusMsg = 'Building & verifying Hikvision helper…';
     });
     try {
-      final installation = await HikvisionSdkService.buildAndVerifyHelper(
-        _sdkDirCtrl.text.trim(),
-      );
+      final installation = await HikvisionSdkService.buildAndVerifyHelper(sdkDir);
       setState(() {
         _sdkStatusMsg = 'Verified: ${installation.streamHelper.path}';
       });
@@ -96,6 +102,12 @@ class _SettingsDialogState extends State<SettingsDialog> {
       });
     } finally {
       if (mounted) setState(() => _buildingHelper = false);
+    }
+  }
+
+  void _maybeTriggerSteamOsk() {
+    if (widget.controller.steamDeckMode) {
+      SteamDeckService.triggerSteamOsk();
     }
   }
 
@@ -198,6 +210,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                       labelText: 'DVR IP / Hostname',
                       hintText: '192.168.1.100',
                     ),
+                    onTap: _maybeTriggerSteamOsk,
                     onChanged: (_) => setState(() => _errorMsg = null),
                   ),
                   const SizedBox(height: 10),
@@ -207,6 +220,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         child: TextField(
                           controller: _httpPortCtrl,
                           keyboardType: TextInputType.number,
+                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                          onTap: _maybeTriggerSteamOsk,
                           decoration: const InputDecoration(labelText: 'HTTP Port'),
                         ),
                       ),
@@ -215,6 +230,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         child: TextField(
                           controller: _rtspPortCtrl,
                           keyboardType: TextInputType.number,
+                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                          onTap: _maybeTriggerSteamOsk,
                           decoration: const InputDecoration(labelText: 'RTSP Port'),
                         ),
                       ),
@@ -224,6 +241,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
                           child: TextField(
                             controller: _sdkPortCtrl,
                             keyboardType: TextInputType.number,
+                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                            onTap: _maybeTriggerSteamOsk,
                             decoration: const InputDecoration(labelText: 'SDK Port'),
                           ),
                         ),
@@ -233,6 +252,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: _usernameCtrl,
+                    onTap: _maybeTriggerSteamOsk,
                     decoration: const InputDecoration(
                       labelText: 'Username',
                       hintText: 'admin',
@@ -242,6 +262,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   TextField(
                     controller: _passwordCtrl,
                     obscureText: !_showPassword,
+                    onTap: _maybeTriggerSteamOsk,
                     decoration: InputDecoration(
                       labelText: 'Password',
                       suffixIcon: IconButton(
@@ -256,6 +277,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: _channelsCtrl,
+                    onTap: _maybeTriggerSteamOsk,
                     decoration: const InputDecoration(
                       labelText: 'Channels (comma-separated)',
                       hintText: '1,2,3,4',

@@ -77,6 +77,13 @@ if command -v rsvg-convert >/dev/null 2>&1; then
 fi
 install -Dm644 "$PROJECT_ROOT/LICENSE" "$APPDIR/usr/share/licenses/hiklens/LICENSE"
 
+# Explicitly copy libmpv.so.2 so linuxdeploy bundles libmpv and its transitive
+# dependencies (media_kit loads libmpv via dlopen rather than DT_NEEDED).
+MPV_SO="$(ldconfig -p | awk '/libmpv\.so\.2/{print $NF; exit}')"
+if [ -n "${MPV_SO:-}" ] && [ -f "$MPV_SO" ]; then
+    cp -L "$MPV_SO" "$APPDIR/usr/lib/hiklens/lib/libmpv.so.2"
+fi
+
 # Bundle libmpv and non-core shared libraries needed by Flutter/media_kit
 "$TOOLS_DIR/linuxdeploy-x86_64.AppImage" --appimage-extract-and-run \
     --appdir "$APPDIR" \

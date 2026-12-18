@@ -4,10 +4,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hiklens/models/dvr_config.dart';
 import 'package:hiklens/models/hikvision_recording.dart';
 import 'package:hiklens/services/alert_stream_client.dart';
+import 'package:hiklens/services/cancellable_delay.dart';
 import 'package:hiklens/services/digest_http_client.dart';
 import 'package:hiklens/services/http_snapshot_worker.dart';
 import 'package:hiklens/services/settings_repository.dart';
 import 'package:hiklens/services/steam_deck_service.dart';
+import 'package:hiklens/services/video_recorder.dart';
+import 'package:hiklens/state/hiklens_controller.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -270,6 +273,107 @@ void main() {
       expect(rec.fileTypeLabel, 'Motion');
       expect(rec.formattedSize, '10.0 MB');
       expect(rec.locked, isTrue);
+    });
+  });
+
+  group('Hardening & Edge Cases', () {
+    test('brackets bare IPv6 hosts in HTTP, RTSP, and AlertStream URLs', () {
+      const cfg = DvrConfig(
+        ip: 'fe80::1',
+        httpPort: 80,
+        rtspPort: 554,
+        username: 'admin',
+        password: 'pw',
+      );
+      expect(
+        cfg.snapshotUrl(1, maxResolution: false),
+        'http://[fe80::1]:80/ISAPI/Streaming/channels/101/picture',
+      );
+      expect(
+        cfg.rtspUrl(1, stream: 1),
+        'rtsp://admin:pw@[fe80::1]:554/Streaming/Channels/101',
+      );
+      expect(
+        cfg.alertUrl(),
+        'http://[fe80::1]:80/ISAPI/Event/notification/alertStream',
+      );
+    });
+
+    test('validates JPEG and PNG image signatures and rejects HTML/truncated data', () {
+      final validJpeg = Uint8List.fromList([0xFF, 0xD8, 0x01, 0x02, 0x03, 0x04, 0xFF, 0xD9]);
+      final paddedJpeg = Uint8List.fromList([0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9, 0x00, 0x00]);
+      final truncatedJpeg = Uint8List.fromList([0xFF, 0xD8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+      final validPng = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]);
+      final htmlPayload = Uint8List.fromList('<html>404</html>'.codeUnits);
+
+      expect(HttpSnapshotWorker.isValidImagePayload(validJpeg), isTrue);
+      expect(HttpSnapshotWorker.isValidImagePayload(paddedJpeg), isTrue);
+      expect(HttpSnapshotWorker.isValidImagePayload(truncatedJpeg), isFalse);
+      expect(HttpSnapshotWorker.isValidImagePayload(validPng), isTrue);
+      expect(HttpSnapshotWorker.isValidImagePayload(htmlPayload), isFalse);
+    });
+
+    test('CancellableDelay unblocks immediately on cancel', () async {
+      final delay = CancellableDelay();
+      final sw = Stopwatch()..start();
+      final future = delay.wait(const Duration(seconds: 30));
+      delay.cancel();
+      await future;
+      expect(sw.elapsedMilliseconds, lessThan(500));
+    });
+
+    test('cleanHostLibraryEnvironment restores LD_LIBRARY_PATH_ORIG', () {
+      final env = cleanHostLibraryEnvironment({
+        'LD_LIBRARY_PATH': '/tmp/.mount_Hik/usr/lib/hiklens/lib:/usr/lib',
+        'LD_LIBRARY_PATH_ORIG': '/custom/host/lib',
+      });
+      expect(env['LD_LIBRARY_PATH'], '/custom/host/lib');
+
+      final stripped = cleanHostLibraryEnvironment({
+        'LD_LIBRARY_PATH': '/app/extra/hiklens/usr/lib:/usr/local/lib',
+      });
+      expect(stripped['LD_LIBRARY_PATH'], '/usr/local/lib');
+    });
+
+    test('HikLensController navigation, pause, foregrounding, and safe post-dispose', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final ctrl = HikLensController(
+        SettingsRepository(prefs),
+        steamDeckModeOverride: false,
+        enableGamepadReader: false,
+      );
+
+      expect(ctrl.selectedGridChannel, 1);
+      ctrl.moveGridSelection(0, 1, columns: 2);
+      expect(ctrl.selectedGridChannel, 2);
+      ctrl.moveGridSelection(1, 0, columns: 2);
+      expect(ctrl.selectedGridChannel, 4);
+
+      ctrl.handleGamepadAction('activate', gridColumns: 2);
+      expect(ctrl.focusedChannel, 4);
+
+      ctrl.stepFocusedChannel(1);
+      expect(ctrl.focusedChannel, 1);
+
+      ctrl.togglePause();
+      expect(ctrl.paused, isTrue);
+      expect(ctrl.effectivePaused, isTrue);
+
+      ctrl.togglePause();
+      expect(ctrl.paused, isFalse);
+      ctrl.onAppForegroundChanged(false);
+      expect(ctrl.effectivePaused, isTrue);
+      ctrl.onAppForegroundChanged(true);
+      expect(ctrl.effectivePaused, isFalse);
+
+      ctrl.handleGamepadAction('back', gridColumns: 2);
+      expect(ctrl.focusedChannel, isNull);
+
+      ctrl.dispose();
+      // Calling callbacks after dispose must not throw.
+      ctrl.updateRtspTileStatus(1, status: 'Online', isOnline: true);
+      ctrl.appendLog(1, 'info', 'ignored after dispose');
     });
   });
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -9,19 +10,23 @@ import 'snapshot_saver.dart';
 
 /// Desktop FFmpeg MP4 recorder & external HQ ffplay launcher.
 class DesktopVideoRecorder {
+  DesktopVideoRecorder({this.onUnexpectedExit});
+
+  final void Function(int? channel, String reason)? onUnexpectedExit;
+
   Process? _process;
   String? _outputPath;
   int? _channel;
   int _framesWritten = 0;
   bool _stopping = false;
+  final List<String> _stderrTail = [];
 
   bool get isRecording => _process != null && !_stopping;
   int? get recordingChannel => _channel;
   String? get outputPath => _outputPath;
   int get framesWritten => _framesWritten;
 
-  /// Starts recording an RTSP stream directly via FFmpeg (zero re-encoding when
-  /// possible, falling back to libx264 if requested via frame pipe).
+  /// Starts recording an RTSP stream directly via FFmpeg (`-c:v copy`).
   Future<String> startRtspRecording({
     required int channel,
     required String rtspUrl,
@@ -47,32 +52,16 @@ class DesktopVideoRecorder {
       '+faststart',
       outPath,
     ];
-
-    try {
-      _process = await Process.start(
-        'ffmpeg',
-        args,
-        environment: cleanHostLibraryEnvironment(),
-      );
-    } on ProcessException catch (exc) {
-      throw Exception(
-        'FFmpeg was not found or could not start. Install FFmpeg to record MP4 videos. (${exc.message})',
-      );
-    }
-    _outputPath = outPath;
-    _channel = channel;
-    _framesWritten = 0;
-    _stopping = false;
-    // Drain stderr so process never blocks.
-    _process!.stderr.drain<void>();
-    _process!.stdout.drain<void>();
+    await _spawnProcess(channel: channel, outPath: outPath, args: args);
     return outPath;
   }
 
-  /// Starts recording JPEG frames piped from HTTP Snapshot or SDK mode into MP4.
+  /// Starts recording image frames piped from HTTP Snapshot (`mjpeg`) or
+  /// Hikvision SDK (`png`) mode into H.264 MP4.
   Future<String> startFramePipeRecording({
     required int channel,
     required int fps,
+    String inputCodec = 'mjpeg',
     String configuredDirectory = '',
   }) async {
     if (isRecording) {
@@ -88,7 +77,7 @@ class DesktopVideoRecorder {
       '-f',
       'image2pipe',
       '-vcodec',
-      'mjpeg',
+      inputCodec,
       '-framerate',
       '$safeFps',
       '-i',
@@ -106,9 +95,18 @@ class DesktopVideoRecorder {
       '+faststart',
       outPath,
     ];
+    await _spawnProcess(channel: channel, outPath: outPath, args: args);
+    return outPath;
+  }
 
+  Future<void> _spawnProcess({
+    required int channel,
+    required String outPath,
+    required List<String> args,
+  }) async {
+    Process proc;
     try {
-      _process = await Process.start(
+      proc = await Process.start(
         'ffmpeg',
         args,
         environment: cleanHostLibraryEnvironment(),
@@ -118,20 +116,51 @@ class DesktopVideoRecorder {
         'FFmpeg was not found or could not start. Install FFmpeg to record MP4 videos. (${exc.message})',
       );
     }
+
+    _process = proc;
     _outputPath = outPath;
     _channel = channel;
     _framesWritten = 0;
     _stopping = false;
-    _process!.stderr.drain<void>();
-    _process!.stdout.drain<void>();
-    return outPath;
+    _stderrTail.clear();
+
+    proc.stdout.drain<void>();
+    proc.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) return;
+      _stderrTail.add(trimmed);
+      if (_stderrTail.length > 8) {
+        _stderrTail.removeAt(0);
+      }
+    });
+
+    unawaited(
+      proc.exitCode.then((code) {
+        if (!identical(_process, proc)) return;
+        final wasStopping = _stopping;
+        final ch = _channel;
+        _process = null;
+        _outputPath = null;
+        _channel = null;
+        _stopping = false;
+        if (!wasStopping) {
+          final detail = _stderrTail.isNotEmpty
+              ? _stderrTail.last
+              : 'FFmpeg exited with code $code';
+          onUnexpectedExit?.call(ch, detail);
+        }
+      }),
+    );
   }
 
-  void addJpegFrame(Uint8List jpegBytes) {
+  void addEncodedFrame(Uint8List frameBytes) {
     final proc = _process;
     if (proc == null || _stopping) return;
     try {
-      proc.stdin.add(jpegBytes);
+      proc.stdin.add(frameBytes);
       _framesWritten++;
     } catch (_) {
       // Pipe may already be closing.
@@ -144,7 +173,6 @@ class DesktopVideoRecorder {
     if (proc == null) return null;
     _stopping = true;
     try {
-      // Send 'q' for RTSP recording or close stdin for pipe recording.
       try {
         proc.stdin.write('q');
         await proc.stdin.flush();
@@ -167,10 +195,12 @@ class DesktopVideoRecorder {
         },
       );
     } finally {
-      _process = null;
-      _outputPath = null;
-      _channel = null;
-      _stopping = false;
+      if (identical(_process, proc)) {
+        _process = null;
+        _outputPath = null;
+        _channel = null;
+        _stopping = false;
+      }
     }
     return path;
   }
@@ -241,7 +271,8 @@ Map<String, String> cleanHostLibraryEnvironment([Map<String, String>? base]) {
           (entry) =>
               entry.isNotEmpty &&
               !entry.contains('/_internal') &&
-              !entry.contains('/app/extra/hiklens'),
+              !entry.contains('/app/extra/hiklens') &&
+              !entry.contains('/usr/lib/hiklens'),
         )
         .toList();
     if (filtered.isNotEmpty) {

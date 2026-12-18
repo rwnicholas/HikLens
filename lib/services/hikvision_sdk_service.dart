@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/dvr_config.dart';
 import '../models/hikvision_recording.dart';
+import 'cancellable_delay.dart';
 import 'video_recorder.dart';
 
 class HikvisionSdkException implements Exception {
@@ -158,17 +159,21 @@ class HikvisionSdkService {
 
     File? helper;
     for (final candidate in _candidateHelpers(root)) {
-      if (candidate.existsSync()) {
+      if (candidate.existsSync() && _isExecutable(candidate)) {
         helper = candidate.absolute;
         break;
       }
     }
     if (helper == null) {
       throw HikvisionSdkException(
-        'Hikvision stream helper is not built. Open Settings and click '
+        'Hikvision stream helper is not built or not executable. Open Settings and click '
         '"Build / Verify Helper", or run: make -C hikvision-sdk helper SDK_ROOT="${root.path}"',
       );
     }
+
+    _verifyElfBinary(File(p.join(libDir.path, 'libhcnetsdk.so')));
+    _verifyElfBinary(File(p.join(libDir.path, 'libPlayCtrl.so')));
+    _verifyElfBinary(helper);
 
     final checkResult = await Process.run(
       helper.path,
@@ -280,6 +285,38 @@ class HikvisionSdkService {
     return recordings;
   }
 
+  static bool _isExecutable(File file) {
+    try {
+      final stat = file.statSync();
+      return (stat.mode & 0x49) != 0; // any execute bit (0111)
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static void _verifyElfBinary(File file) {
+    RandomAccessFile? raf;
+    try {
+      raf = file.openSync();
+      final header = raf.readSync(20);
+      if (header.length < 20 ||
+          header[0] != 0x7F ||
+          header[1] != 0x45 ||
+          header[2] != 0x4C ||
+          header[3] != 0x46) {
+        throw HikvisionSdkException(
+          'SDK file is not a valid Linux ELF binary: ${file.path}',
+        );
+      }
+    } on HikvisionSdkException {
+      rethrow;
+    } catch (err) {
+      throw HikvisionSdkException('Cannot read SDK binary ${file.path}: $err');
+    } finally {
+      raf?.closeSync();
+    }
+  }
+
   static String _cleanOutput(String text) {
     return LineSplitter.split(text)
         .map((line) => line.trim())
@@ -332,6 +369,7 @@ class HikvisionSdkStreamWorker {
   int targetFps = 10;
 
   bool _running = false;
+  final CancellableDelay _retryDelay = CancellableDelay();
   Process? _process;
   int _framesCounted = 0;
   DateTime _lastFpsTick = DateTime.now();
@@ -341,11 +379,13 @@ class HikvisionSdkStreamWorker {
   void start() {
     if (_running) return;
     _running = true;
+    _retryDelay.reset();
     unawaited(_runLoop());
   }
 
   Future<void> stop() async {
     _running = false;
+    _retryDelay.cancel();
     final proc = _process;
     _process = null;
     if (proc != null) {
@@ -413,7 +453,7 @@ class HikvisionSdkStreamWorker {
       } else if (exitCode != 0) {
         onStatus(channel, 'Hikvision exited ($exitCode)', false);
       }
-      await Future<void>.delayed(const Duration(seconds: 5));
+      await _retryDelay.wait(const Duration(seconds: 5));
     }
   }
 

@@ -20,9 +20,17 @@ class HikLensController extends ChangeNotifier {
   HikLensController(
     this._repository, {
     bool? steamDeckModeOverride,
+    bool enableGamepadReader = true,
   }) : steamDeckMode = steamDeckModeOverride ??
             (SteamDeckService.isSteamDeckHardware() ||
                 SteamDeckService.isSteamGamingMode()) {
+    _recorder = DesktopVideoRecorder(
+      onUnexpectedExit: (ch, reason) {
+        if (_disposed) return;
+        appendLog(ch, 'error', 'Recording stopped unexpectedly: $reason');
+        showToast('Recording stopped: $reason');
+      },
+    );
     _config = _repository.loadDvrConfig();
     _settings = _repository.loadViewerSettings(_config.channels);
     _tiles = {
@@ -34,7 +42,9 @@ class HikLensController extends ChangeNotifier {
 
     _restartStreams();
     _restartAlertStream();
-    _startGamepadReader();
+    if (enableGamepadReader) {
+      _startGamepadReader();
+    }
   }
 
   final SettingsRepository _repository;
@@ -43,12 +53,15 @@ class HikLensController extends ChangeNotifier {
   late DvrConfig _config;
   late ViewerSettings _settings;
   late Map<int, CameraTileState> _tiles;
+  late final DesktopVideoRecorder _recorder;
 
   int? _focusedChannel;
   int? _selectedGridChannel;
   bool _paused = false;
   bool _isFullscreen = false;
   bool _appInForeground = true;
+  bool _disposed = false;
+  bool _encodingSdkFrame = false;
   String _alertStatus = 'AlertStream Idle';
   String? _connectedGamepad;
   String? _toastMessage;
@@ -59,7 +72,6 @@ class HikLensController extends ChangeNotifier {
   final Map<int, HikvisionSdkStreamWorker> _sdkWorkers = {};
   final Map<int, Timer> _motionTimers = {};
   final Map<int, RtspScreenshotProvider> _rtspScreenshotProviders = {};
-  final DesktopVideoRecorder _recorder = DesktopVideoRecorder();
 
   AlertStreamClient? _alertClient;
   LinuxGamepadReader? _gamepadReader;
@@ -72,6 +84,7 @@ class HikLensController extends ChangeNotifier {
   int? get focusedChannel => _focusedChannel;
   int? get selectedGridChannel => _selectedGridChannel;
   bool get paused => _paused;
+  bool get effectivePaused => _paused || !_appInForeground;
   bool get isFullscreen => _isFullscreen;
   String get alertStatus => _alertStatus;
   String? get connectedGamepad => _connectedGamepad;
@@ -80,16 +93,22 @@ class HikLensController extends ChangeNotifier {
   bool get isRecording => _recorder.isRecording;
   int? get recordingChannel => _recorder.recordingChannel;
 
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   void consumeToast() {
     if (_toastMessage != null) {
       _toastMessage = null;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
   void showToast(String message) {
     _toastMessage = message;
-    notifyListeners();
+    _safeNotify();
   }
 
   void registerRtspScreenshotProvider(int channel, RtspScreenshotProvider? provider) {
@@ -107,6 +126,7 @@ class HikLensController extends ChangeNotifier {
     int width = 0,
     int height = 0,
   }) {
+    if (_disposed) return;
     final prev = _tiles[channel] ?? CameraTileState(channel: channel);
     final nextWidth = width > 0 ? width : prev.width;
     final nextHeight = height > 0 ? height : prev.height;
@@ -122,11 +142,11 @@ class HikLensController extends ChangeNotifier {
       width: nextWidth,
       height: nextHeight,
     );
-    notifyListeners();
+    _safeNotify();
   }
 
   void onAppForegroundChanged(bool inForeground) {
-    if (_appInForeground == inForeground) return;
+    if (_disposed || _appInForeground == inForeground) return;
     _appInForeground = inForeground;
     if (inForeground) {
       _restartStreams();
@@ -135,9 +155,13 @@ class HikLensController extends ChangeNotifier {
       _stopAllWorkers();
       _stopAlertStream();
     }
+    _safeNotify();
   }
 
   Future<void> updateDvrConfig(DvrConfig newConfig) async {
+    if (_recorder.isRecording) {
+      await _recorder.stop();
+    }
     _config = newConfig;
     await _repository.saveDvrConfig(newConfig);
 
@@ -157,6 +181,12 @@ class HikLensController extends ChangeNotifier {
       _selectedGridChannel = effectiveVisible.firstOrNull;
     }
 
+    // Dispose SDK images for channels removed from config.
+    for (final entry in _tiles.entries) {
+      if (!newConfig.channels.contains(entry.key)) {
+        entry.value.sdkImage?.dispose();
+      }
+    }
     _tiles = {
       for (final ch in newConfig.channels)
         ch: _tiles[ch] ?? CameraTileState(channel: ch),
@@ -165,16 +195,19 @@ class HikLensController extends ChangeNotifier {
     appendLog(null, 'info', 'DVR configuration updated (${newConfig.ip})');
     _restartStreams();
     _restartAlertStream();
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setEngine(VideoEngine engine) async {
     if (_settings.engine == engine) return;
+    if (_recorder.isRecording) {
+      await _recorder.stop();
+    }
     _settings = _settings.copyWith(engine: engine);
     await _repository.saveViewerSettings(_settings);
     appendLog(null, 'info', 'Switched video engine to ${engine.label}');
     _restartStreams();
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setQualityMode(QualityMode mode) async {
@@ -187,7 +220,7 @@ class HikLensController extends ChangeNotifier {
     if (_settings.engine == VideoEngine.hikvisionSdk) {
       _restartStreams();
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setTargetFps(int fps) async {
@@ -201,7 +234,7 @@ class HikLensController extends ChangeNotifier {
     for (final worker in _sdkWorkers.values) {
       worker.targetFps = clamped;
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setVisibleChannels(List<int> channels) async {
@@ -212,7 +245,7 @@ class HikLensController extends ChangeNotifier {
       _selectedGridChannel = channels.first;
     }
     _restartStreams();
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setEventsVisible(bool visible) async {
@@ -220,20 +253,20 @@ class HikLensController extends ChangeNotifier {
     _settings = _settings.copyWith(eventsVisible: visible);
     await _repository.saveViewerSettings(_settings);
     _restartAlertStream();
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setAutoSaveOnMotion(bool enabled) async {
     if (_settings.autoSaveOnMotion == enabled) return;
     _settings = _settings.copyWith(autoSaveOnMotion: enabled);
     await _repository.saveViewerSettings(_settings);
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> setArtifactDirectory(String directory) async {
     _settings = _settings.copyWith(artifactDirectory: directory.trim());
     await _repository.saveViewerSettings(_settings);
-    notifyListeners();
+    _safeNotify();
   }
 
   void togglePause() {
@@ -244,7 +277,7 @@ class HikLensController extends ChangeNotifier {
     for (final worker in _sdkWorkers.values) {
       worker.paused = _paused;
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   void focusChannel(int? channel) {
@@ -257,13 +290,13 @@ class HikLensController extends ChangeNotifier {
         _settings.engine == VideoEngine.hikvisionSdk) {
       _restartStreams();
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   void selectGridChannel(int channel) {
     if (!_settings.visibleChannels.contains(channel)) return;
     _selectedGridChannel = channel;
-    notifyListeners();
+    _safeNotify();
   }
 
   void stepFocusedChannel(int delta) {
@@ -284,7 +317,7 @@ class HikLensController extends ChangeNotifier {
 
   void moveGridSelection(int dRow, int dCol, {required int columns}) {
     final visible = _settings.visibleChannels;
-    if (visible.isEmpty) return;
+    if (visible.isEmpty || columns < 1) return;
     final current = _selectedGridChannel ?? visible.first;
     final idx = visible.indexOf(current).clamp(0, visible.length - 1);
     final row = idx ~/ columns;
@@ -293,7 +326,7 @@ class HikLensController extends ChangeNotifier {
     final nextCol = (col + dCol).clamp(0, columns - 1);
     final nextIdx = (nextRow * columns + nextCol).clamp(0, visible.length - 1);
     _selectedGridChannel = visible[nextIdx];
-    notifyListeners();
+    _safeNotify();
   }
 
   Future<void> toggleFullscreen() async {
@@ -301,7 +334,7 @@ class HikLensController extends ChangeNotifier {
     try {
       _isFullscreen = !await windowManager.isFullScreen();
       await windowManager.setFullScreen(_isFullscreen);
-      notifyListeners();
+      _safeNotify();
     } catch (_) {}
   }
 
@@ -310,12 +343,15 @@ class HikLensController extends ChangeNotifier {
     try {
       _isFullscreen = false;
       await windowManager.setFullScreen(false);
-      notifyListeners();
+      _safeNotify();
     } catch (_) {}
   }
 
   Future<void> saveSnapshot({int? channel}) async {
-    final target = channel ?? _focusedChannel ?? _selectedGridChannel ?? _settings.visibleChannels.firstOrNull;
+    final target = channel ??
+        _focusedChannel ??
+        _selectedGridChannel ??
+        _settings.visibleChannels.firstOrNull;
     if (target == null) return;
     final tile = _tiles[target];
 
@@ -334,6 +370,7 @@ class HikLensController extends ChangeNotifier {
         ext = 'png';
       }
 
+      if (_disposed) return;
       if (bytes == null || bytes.isEmpty) {
         showToast('No frame available on Cam $target yet');
         return;
@@ -347,9 +384,11 @@ class HikLensController extends ChangeNotifier {
         height: tile?.height ?? 0,
         configuredDirectory: _settings.artifactDirectory,
       );
+      if (_disposed) return;
       appendLog(target, 'info', 'Snapshot saved: $path');
       showToast('Saved Cam $target snapshot');
     } catch (err) {
+      if (_disposed) return;
       appendLog(target, 'error', 'Snapshot failed: $err');
       showToast('Snapshot failed: $err');
     }
@@ -363,15 +402,19 @@ class HikLensController extends ChangeNotifier {
     if (_recorder.isRecording) {
       final recCh = _recorder.recordingChannel;
       final savedPath = await _recorder.stop();
+      if (_disposed) return;
       if (savedPath != null) {
         appendLog(recCh, 'info', 'Recording saved: $savedPath');
         showToast('Recording saved: $savedPath');
       }
-      notifyListeners();
+      _safeNotify();
       return;
     }
 
-    final target = channel ?? _focusedChannel ?? _selectedGridChannel ?? _settings.visibleChannels.firstOrNull;
+    final target = channel ??
+        _focusedChannel ??
+        _selectedGridChannel ??
+        _settings.visibleChannels.firstOrNull;
     if (target == null) return;
 
     try {
@@ -380,6 +423,14 @@ class HikLensController extends ChangeNotifier {
         outPath = await _recorder.startFramePipeRecording(
           channel: target,
           fps: _settings.targetFps,
+          inputCodec: 'mjpeg',
+          configuredDirectory: _settings.artifactDirectory,
+        );
+      } else if (_settings.engine == VideoEngine.hikvisionSdk) {
+        outPath = await _recorder.startFramePipeRecording(
+          channel: target,
+          fps: _settings.targetFps,
+          inputCodec: 'png',
           configuredDirectory: _settings.artifactDirectory,
         );
       } else {
@@ -393,10 +444,12 @@ class HikLensController extends ChangeNotifier {
           configuredDirectory: _settings.artifactDirectory,
         );
       }
+      if (_disposed) return;
       appendLog(target, 'info', 'Started recording Cam $target → $outPath');
       showToast('Recording Cam $target…');
-      notifyListeners();
+      _safeNotify();
     } catch (err) {
+      if (_disposed) return;
       appendLog(target, 'error', 'Recording error: $err');
       showToast('Recording error: $err');
     }
@@ -404,7 +457,10 @@ class HikLensController extends ChangeNotifier {
 
   Future<void> launchExternalHqRtsp({int? channel}) async {
     if (!isDesktop) return;
-    final target = channel ?? _focusedChannel ?? _selectedGridChannel ?? _config.channels.firstOrNull;
+    final target = channel ??
+        _focusedChannel ??
+        _selectedGridChannel ??
+        _config.channels.firstOrNull;
     if (target == null) return;
     try {
       await DesktopVideoRecorder.launchExternalHqRtsp(
@@ -420,10 +476,11 @@ class HikLensController extends ChangeNotifier {
 
   void clearLogs() {
     _logs.clear();
-    notifyListeners();
+    _safeNotify();
   }
 
   void appendLog(int? channel, String level, String message, [String? timestamp]) {
+    if (_disposed) return;
     final entry = ActivityLogEntry(
       id: ++_logCounter,
       timestamp: timestamp ?? AlertStreamClient.formatCurrentTime(),
@@ -435,10 +492,11 @@ class HikLensController extends ChangeNotifier {
     if (_logs.length > 200) {
       _logs.removeRange(200, _logs.length);
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   void handleGamepadAction(String action, {int gridColumns = 2}) {
+    if (_disposed) return;
     switch (action) {
       case 'dpad_up':
         if (_focusedChannel == null) moveGridSelection(-1, 0, columns: gridColumns);
@@ -503,7 +561,7 @@ class HikLensController extends ChangeNotifier {
 
   void _restartStreams() {
     _stopAllWorkers();
-    if (!_appInForeground || !_config.isConfigured) return;
+    if (_disposed || !_appInForeground || !_config.isConfigured) return;
 
     final activeChannels = _focusedChannel != null
         ? <int>[_focusedChannel!]
@@ -561,6 +619,7 @@ class HikLensController extends ChangeNotifier {
   }
 
   void _handleHttpFrame(HttpSnapshotFrame frame) {
+    if (_disposed) return;
     final prev = _tiles[frame.channel] ?? CameraTileState(channel: frame.channel);
     _tiles[frame.channel] = prev.copyWith(
       jpegBytes: frame.jpegBytes,
@@ -570,12 +629,16 @@ class HikLensController extends ChangeNotifier {
       status: 'Online',
     );
     if (_recorder.isRecording && _recorder.recordingChannel == frame.channel) {
-      _recorder.addJpegFrame(frame.jpegBytes);
+      _recorder.addEncodedFrame(frame.jpegBytes);
     }
-    notifyListeners();
+    _safeNotify();
   }
 
   void _handleSdkFrame(int channel, ui.Image image, int width, int height) {
+    if (_disposed) {
+      image.dispose();
+      return;
+    }
     final prev = _tiles[channel] ?? CameraTileState(channel: channel);
     prev.sdkImage?.dispose();
     _tiles[channel] = prev.copyWith(
@@ -585,37 +648,51 @@ class HikLensController extends ChangeNotifier {
       isOnline: true,
       status: 'Online (Hikvision SDK)',
     );
-    notifyListeners();
+    if (_recorder.isRecording &&
+        _recorder.recordingChannel == channel &&
+        !_encodingSdkFrame) {
+      _encodingSdkFrame = true;
+      unawaited(
+        SnapshotSaver.encodeUiImageAsPng(image).then((png) {
+          if (png != null && _recorder.isRecording && _recorder.recordingChannel == channel) {
+            _recorder.addEncodedFrame(png);
+          }
+        }).whenComplete(() => _encodingSdkFrame = false),
+      );
+    }
+    _safeNotify();
   }
 
   void _handleWorkerStatus(int channel, String status, bool isOnline) {
+    if (_disposed) return;
     final prev = _tiles[channel] ?? CameraTileState(channel: channel);
     if (prev.status == status && prev.isOnline == isOnline) return;
     _tiles[channel] = prev.copyWith(status: status, isOnline: isOnline);
-    notifyListeners();
+    _safeNotify();
   }
 
   void _handleWorkerFps(int channel, double fps) {
+    if (_disposed) return;
     final prev = _tiles[channel] ?? CameraTileState(channel: channel);
     if (prev.fps == fps) return;
     _tiles[channel] = prev.copyWith(fps: fps);
-    notifyListeners();
+    _safeNotify();
   }
 
   void _restartAlertStream() {
     _stopAlertStream();
-    if (!_appInForeground || !_config.isConfigured || !_settings.eventsVisible) {
+    if (_disposed || !_appInForeground || !_config.isConfigured || !_settings.eventsVisible) {
       _alertStatus = 'AlertStream Paused';
-      notifyListeners();
+      _safeNotify();
       return;
     }
     _alertClient = AlertStreamClient(
       config: _config,
       onMotion: _handleMotionEvent,
       onStatus: (status) {
-        if (_alertStatus == status) return;
+        if (_disposed || _alertStatus == status) return;
         _alertStatus = status;
-        notifyListeners();
+        _safeNotify();
       },
     )..start();
   }
@@ -626,10 +703,11 @@ class HikLensController extends ChangeNotifier {
   }
 
   void _handleMotionEvent(int channel, String timestamp) {
+    if (_disposed) return;
     appendLog(channel, 'motion', 'Motion detected on Camera $channel', timestamp);
     final prev = _tiles[channel] ?? CameraTileState(channel: channel);
     _tiles[channel] = prev.copyWith(motionActive: true);
-    notifyListeners();
+    _safeNotify();
 
     if (_settings.autoSaveOnMotion) {
       unawaited(saveSnapshot(channel: channel));
@@ -637,10 +715,11 @@ class HikLensController extends ChangeNotifier {
 
     _motionTimers[channel]?.cancel();
     _motionTimers[channel] = Timer(const Duration(seconds: 5), () {
+      if (_disposed) return;
       final cur = _tiles[channel];
       if (cur == null) return;
       _tiles[channel] = cur.copyWith(motionActive: false);
-      notifyListeners();
+      _safeNotify();
     });
   }
 
@@ -649,14 +728,16 @@ class HikLensController extends ChangeNotifier {
     _gamepadReader = LinuxGamepadReader(
       onAction: handleGamepadAction,
       onConnected: (deviceName) {
+        if (_disposed) return;
         _connectedGamepad = deviceName;
-        notifyListeners();
+        _safeNotify();
       },
     )..start();
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _stopAllWorkers();
     _stopAlertStream();
     unawaited(_recorder.stop());
@@ -664,6 +745,7 @@ class HikLensController extends ChangeNotifier {
     for (final timer in _motionTimers.values) {
       timer.cancel();
     }
+    _motionTimers.clear();
     for (final tile in _tiles.values) {
       tile.sdkImage?.dispose();
     }

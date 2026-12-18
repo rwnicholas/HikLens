@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -113,6 +114,8 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
           child: EventsPanel(
             alertStatus: _ctrl.alertStatus,
             logs: _ctrl.logs,
+            alertsEnabled: _ctrl.settings.eventsVisible,
+            onAlertsEnabledChanged: (v) => _ctrl.setEventsVisible(v),
             autoSaveOnMotion: _ctrl.settings.autoSaveOnMotion,
             onAutoSaveChanged: (v) => _ctrl.setAutoSaveOnMotion(v),
             onClear: _ctrl.clearLogs,
@@ -157,9 +160,12 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    // Ignore shortcuts while typing in a dialog text field.
+    // Ignore shortcuts when a dialog/sheet is open or typing in an EditableText.
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      return KeyEventResult.ignored;
+    }
     final primaryFocus = FocusManager.instance.primaryFocus;
-    if (primaryFocus != null && primaryFocus != _keyboardFocusNode) {
+    if (primaryFocus?.context?.widget is EditableText) {
       return KeyEventResult.ignored;
     }
 
@@ -588,7 +594,7 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
           config: _ctrl.config,
           engine: _ctrl.settings.engine,
           qualityMode: _ctrl.settings.qualityMode,
-          paused: _ctrl.paused,
+          paused: _ctrl.effectivePaused,
           isFocused: true,
           isSelected: true,
           isRecordingThisChannel:
@@ -617,8 +623,14 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
 
         if (isWide) {
           final rows = (visible.length / columns).ceil();
-          final tileWidth = (constraints.maxWidth - 16 - (columns - 1) * 8) / columns;
-          final tileHeight = (constraints.maxHeight - 16 - (rows - 1) * 8) / rows;
+          final tileWidth = math.max(
+            1.0,
+            (constraints.maxWidth - 16 - (columns - 1) * 8) / columns,
+          );
+          final tileHeight = math.max(
+            1.0,
+            (constraints.maxHeight - 16 - (rows - 1) * 8) / rows,
+          );
           final aspect = (tileWidth / tileHeight).clamp(0.8, 3.0);
           return GridView.builder(
             padding: const EdgeInsets.all(8),
@@ -656,7 +668,7 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
       config: _ctrl.config,
       engine: _ctrl.settings.engine,
       qualityMode: _ctrl.settings.qualityMode,
-      paused: _ctrl.paused,
+      paused: _ctrl.effectivePaused,
       isFocused: false,
       isSelected: _ctrl.selectedGridChannel == channel,
       isRecordingThisChannel:
