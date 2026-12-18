@@ -18,29 +18,37 @@ class MediaKitVideoRecorder {
   Player? _player;
   StreamSubscription<String>? _errorSub;
   StreamSubscription<bool>? _completedSub;
+  StreamSubscription<PlayerLog>? _logSub;
   String? _workingPath;
   String? _fileName;
   int? _channel;
   bool _stopping = false;
+  String? _lastDiagnostic;
 
   bool get isRecording => _player != null && !_stopping;
   int? get recordingChannel => _channel;
+  String? get lastDiagnostic => _lastDiagnostic;
 
   Future<String> startRtspRecording({
     required int channel,
     required String rtspUrl,
+    String? overrideOutputDirectory,
   }) async {
     if (isRecording) {
       throw StateError('A recording is already in progress.');
     }
 
     final fileName = _buildFileName(channel);
-    final workingPath = await _resolveWorkingPath(fileName);
+    final workingPath = await _resolveWorkingPath(
+      fileName,
+      overrideOutputDirectory: overrideOutputDirectory,
+    );
 
     final player = Player(
       configuration: const PlayerConfiguration(
         bufferSize: 4 * 1024 * 1024,
         muted: true,
+        logLevel: MPVLogLevel.warn,
       ),
     );
 
@@ -58,6 +66,17 @@ class MediaKitVideoRecorder {
       } catch (_) {}
     }
 
+    // CRITICAL:
+    // 1. media_kit defaults headless Players (no VideoController) to `vid=no`,
+    //    which discards all video packets before `stream-record` sees them.
+    //    Explicitly set `vid=auto` so video packets are demuxed & recorded.
+    // 2. Hikvision DVRs stream G.711 PCM (alaw/ulaw) audio, which causes
+    //    libavformat's MP4 muxer to abort silently with a 0-byte file.
+    //    Explicitly disable audio (`aid=no`) & subtitles (`sid=no`) so H.264/
+    //    H.265 video muxes cleanly into standard `.mp4`.
+    await setProp('vid', 'auto');
+    await setProp('aid', 'no');
+    await setProp('sid', 'no');
     await setProp('vo', 'null');
     await setProp('ao', 'null');
     await setProp('rtsp-transport', 'tcp');
@@ -70,9 +89,22 @@ class MediaKitVideoRecorder {
     _fileName = fileName;
     _channel = channel;
     _stopping = false;
+    _lastDiagnostic = null;
+
+    _logSub = player.stream.log.listen((entry) {
+      if (_stopping || !identical(_player, player)) return;
+      final text = entry.text.trim();
+      if (text.isEmpty) return;
+      if (entry.level == 'error' ||
+          entry.level == 'fatal' ||
+          (entry.prefix == 'recorder' && !text.contains('experimental feature'))) {
+        _lastDiagnostic = '${entry.prefix}: $text';
+      }
+    });
 
     _errorSub = player.stream.error.listen((err) {
       if (_stopping || err.isEmpty || !identical(_player, player)) return;
+      _lastDiagnostic = err;
       final ch = _channel;
       unawaited(stop(discardOnEmpty: true));
       onUnexpectedExit?.call(ch, err);
@@ -86,7 +118,9 @@ class MediaKitVideoRecorder {
     });
 
     await player.open(Media(rtspUrl), play: true);
-    return Platform.isAndroid ? 'Movies/HikLens/$fileName' : workingPath;
+    return (Platform.isAndroid && overrideOutputDirectory == null)
+        ? 'Movies/HikLens/$fileName'
+        : workingPath;
   }
 
   Future<String?> stop({bool discardOnEmpty = false}) async {
@@ -103,8 +137,10 @@ class MediaKitVideoRecorder {
 
     await _errorSub?.cancel();
     await _completedSub?.cancel();
+    await _logSub?.cancel();
     _errorSub = null;
     _completedSub = null;
+    _logSub = null;
 
     try {
       final platform = player.platform;
@@ -115,6 +151,8 @@ class MediaKitVideoRecorder {
         } catch (_) {}
       }
       await player.stop();
+      // Give libmpv a brief moment to finish closing & flushing the output file.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
     } finally {
       await player.dispose();
       _stopping = false;
@@ -125,11 +163,9 @@ class MediaKitVideoRecorder {
     if (!await file.exists()) return null;
     final length = await file.length();
     if (length == 0) {
-      if (discardOnEmpty) {
-        try {
-          await file.delete();
-        } catch (_) {}
-      }
+      try {
+        await file.delete();
+      } catch (_) {}
       return null;
     }
 
@@ -159,7 +195,17 @@ class MediaKitVideoRecorder {
     return 'cam${channel}_$ts.mp4';
   }
 
-  static Future<String> _resolveWorkingPath(String fileName) async {
+  static Future<String> _resolveWorkingPath(
+    String fileName, {
+    String? overrideOutputDirectory,
+  }) async {
+    if (overrideOutputDirectory != null && overrideOutputDirectory.isNotEmpty) {
+      final dir = Directory(overrideOutputDirectory);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      return p.join(dir.path, fileName);
+    }
     if (Platform.isAndroid) {
       final tmp = await getTemporaryDirectory();
       return p.join(tmp.path, fileName);

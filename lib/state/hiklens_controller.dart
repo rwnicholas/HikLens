@@ -397,7 +397,12 @@ class HikLensController extends ChangeNotifier {
         appendLog(recCh, 'info', 'Recording saved: $savedPath');
         showToast('Recording saved: $savedPath');
       } else {
-        showToast('Recording stopped (no video data received)');
+        final detail = _recorder.lastDiagnostic;
+        final msg = detail != null && detail.isNotEmpty
+            ? 'Recording failed: $detail'
+            : 'Recording stopped (no video data received)';
+        appendLog(recCh, 'error', msg);
+        showToast(msg);
       }
       _safeNotify();
       return;
