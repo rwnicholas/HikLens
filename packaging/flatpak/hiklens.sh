@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
-export PYTHONPATH="/app/lib/hiklens-python${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 /app/share/hiklens/cam_viewer.py "$@"
+export LD_LIBRARY_PATH="/app/lib/hiklens/lib:/app/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec /app/lib/hiklens/hiklens "$@"

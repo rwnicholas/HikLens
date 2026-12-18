@@ -1070,6 +1070,16 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (frame_fd == STDOUT_FILENO) {
+        const int duplicated_fd = ::dup(STDOUT_FILENO);
+        if (duplicated_fd < 0) {
+            std::cerr << "Could not duplicate stdout for binary frame output\n";
+            return 2;
+        }
+        ::dup2(STDERR_FILENO, STDOUT_FILENO);
+        frame_fd = duplicated_fd;
+    }
+
     TestState state;
     state.frame_output_fd = static_cast<int>(frame_fd);
     state.target_fps = static_cast<int>(target_fps);

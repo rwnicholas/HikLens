@@ -1,17 +1,28 @@
-__pycache__/
-*.py[cod]
-.env
-snapshots/
-.flatpak-builder/
+# Flutter / Dart build artifacts
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# IDE files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Packaging & release outputs
+dist/
 flatpak-build/
 flatpak-repo/
+.flatpak-builder/
 .appimage-build/
 .appimage-tools/
-dist/
-*.AppImage
-android/.gradle/
-android/local.properties
-android/build/
-android/app/build/
-android/.idea/
-*.apk
+snapshots/
+
+# OS files
+.DS_Store
+Thumbs.db

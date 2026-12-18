@@ -1,119 +1,83 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-
 plugins {
-  alias(libs.plugins.android.application)
-  alias(libs.plugins.kotlin.android)
-  alias(libs.plugins.compose.compiler)
+    id("com.android.application")
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id("dev.flutter.flutter-gradle-plugin")
 }
 
-val resolvedVersionName = providers.environmentVariable("VERSION_NAME")
-  .orNull
-  ?.trim()
-  ?.removePrefix("v")
-  ?.removePrefix("V")
-  ?.takeIf { it.isNotEmpty() }
-  ?: "1.0.0"
+val resolvedVersionName = (
+    System.getenv("VERSION_NAME")
+        ?: project.findProperty("flutter.versionName")?.toString()
+        ?: flutter.versionName
+    )
+    .trim()
+    .removePrefix("v")
+    .removePrefix("V")
+    .ifBlank { "1.0.0" }
 
-val semverParts = resolvedVersionName
-  .substringBefore('-')
-  .substringBefore('+')
-  .split('.')
 val resolvedVersionCode = (
-  (semverParts.getOrNull(0)?.toIntOrNull() ?: 1) * 10_000 +
-    (semverParts.getOrNull(1)?.toIntOrNull() ?: 0) * 100 +
-    (semverParts.getOrNull(2)?.toIntOrNull() ?: 0)
-  ).coerceAtLeast(1)
+    System.getenv("VERSION_CODE")?.toIntOrNull()
+        ?: project.findProperty("flutter.versionCode")?.toString()?.toIntOrNull()
+    ) ?: run {
+    val parts = resolvedVersionName
+        .substringBefore('-')
+        .substringBefore('+')
+        .split('.')
+        .mapNotNull { it.toIntOrNull() }
+    val major = parts.getOrElse(0) { 1 }
+    val minor = parts.getOrElse(1) { 0 }
+    val patch = parts.getOrElse(2) { 0 }
+    ((major * 10_000) + (minor * 100) + patch).coerceAtLeast(1)
+}
 
-val keystorePath = providers.environmentVariable("KEYSTORE_FILE")
-  .orNull
-  ?.trim()
-  ?.takeIf { it.isNotEmpty() }
+val keystorePath = System.getenv("KEYSTORE_FILE")?.trim()?.takeIf { it.isNotEmpty() }
 val hasReleaseSigning = keystorePath != null && file(keystorePath).isFile
 
 android {
-  namespace = "io.github.rwnicholas.hiklens"
-  compileSdk = 35
+    namespace = "io.github.rwnicholas.hiklens"
+    compileSdk = flutter.compileSdkVersion
+    ndkVersion = flutter.ndkVersion
 
-  defaultConfig {
-    applicationId = "io.github.rwnicholas.hiklens"
-    minSdk = 26
-    targetSdk = 35
-    versionCode = resolvedVersionCode
-    versionName = resolvedVersionName
-  }
-
-  signingConfigs {
-    if (hasReleaseSigning) {
-      create("release") {
-        storeFile = file(keystorePath!!)
-        storePassword = providers.environmentVariable("KEYSTORE_PASSWORD").orNull
-        keyAlias = providers.environmentVariable("KEY_ALIAS").orNull
-        keyPassword = providers.environmentVariable("KEY_PASSWORD").orNull
-      }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
-  }
 
-  buildTypes {
-    release {
-      isMinifyEnabled = false
-      signingConfig = if (hasReleaseSigning) {
-        signingConfigs.getByName("release")
-      } else {
-        signingConfigs.getByName("debug")
-      }
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    defaultConfig {
+        applicationId = "io.github.rwnicholas.hiklens"
+        minSdk = 26
+        targetSdk = flutter.targetSdkVersion
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
     }
-  }
 
-  compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_17
-    targetCompatibility = JavaVersion.VERSION_17
-  }
-
-  buildFeatures {
-    compose = true
-    aidl = false
-    buildConfig = false
-    shaders = false
-  }
-
-  packaging {
-    resources {
-      excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
     }
-  }
+
+    buildTypes {
+        release {
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
 }
 
 kotlin {
-  compilerOptions {
-    jvmTarget.set(JvmTarget.JVM_17)
-  }
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
 }
 
-dependencies {
-  val composeBom = platform(libs.androidx.compose.bom)
-  implementation(composeBom)
-
-  implementation(libs.androidx.core.ktx)
-  implementation(libs.androidx.lifecycle.runtime.ktx)
-  implementation(libs.androidx.activity.compose)
-  implementation(libs.androidx.lifecycle.runtime.compose)
-  implementation(libs.androidx.lifecycle.viewmodel.compose)
-
-  implementation(libs.androidx.compose.ui)
-  implementation(libs.androidx.compose.ui.tooling.preview)
-  implementation(libs.androidx.compose.material3)
-  implementation(libs.androidx.compose.material.icons)
-  debugImplementation(libs.androidx.compose.ui.tooling)
-
-  // Networking (HTTP Fast Digest snapshots + AlertStream)
-  implementation(libs.okhttp)
-
-  // Native Hardware-Accelerated RTSP (Media3 ExoPlayer)
-  implementation(libs.media3.exoplayer)
-  implementation(libs.media3.exoplayer.rtsp)
-  implementation(libs.media3.ui)
-
-  testImplementation(libs.junit)
-  testImplementation(libs.kotlinx.coroutines.test)
+flutter {
+    source = "../.."
 }

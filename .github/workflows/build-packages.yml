@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      version_name: ${{ steps.version.outputs.version_name }}
+      version_code: ${{ steps.version.outputs.version_code }}
     steps:
       - name: Set version
         id: version
@@ -24,82 +26,49 @@ jobs:
           else
             TAG="v1.0.$((GITHUB_RUN_NUMBER - 1))"
           fi
+          VER="${TAG#v}"
+          VER="${VER#V}"
+          BASE="${VER%%-*}"
+          BASE="${BASE%%+*}"
+          IFS='.' read -r MAJOR MINOR PATCH _ <<< "$BASE"
+          MAJOR="${MAJOR:-1}"
+          MINOR="${MINOR:-0}"
+          PATCH="${PATCH:-0}"
+          CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
           echo "version=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${CODE}" >> "$GITHUB_OUTPUT"
 
-  appimage:
-    name: Build AppImage
+  test:
+    name: Analyze & Test Flutter App
     runs-on: ubuntu-24.04
-    needs: version
-    timeout-minutes: 45
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
-      - name: Build AppImage
-        run: CONTAINER_ENGINE=docker ./packaging/appimage/build-appimage.sh
-
-      - name: Version AppImage
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: mv dist/HikLens-x86_64.AppImage "dist/HikLens-${VERSION}-x86_64.AppImage"
-
-      - name: Upload AppImage
-        uses: actions/upload-artifact@v7
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
         with:
-          name: HikLens-${{ needs.version.outputs.version }}-AppImage
-          path: dist/HikLens-${{ needs.version.outputs.version }}-x86_64.AppImage
-          if-no-files-found: error
-          compression-level: 0
+          channel: stable
+          cache: true
 
-  flatpak:
-    name: Build Flatpak bundle
-    runs-on: ubuntu-24.04
-    needs: version
-    timeout-minutes: 60
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
+      - name: Install dependencies
+        run: flutter pub get
 
-      - name: Install Flatpak tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes flatpak flatpak-builder
+      - name: Analyze
+        run: flutter analyze
 
-      - name: Install Flathub runtime and SDK
-        run: |
-          flatpak remote-add --user --if-not-exists flathub \
-            https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --assumeyes flathub \
-            org.freedesktop.Platform//26.08 \
-            org.freedesktop.Sdk//26.08
-
-      - name: Build Flatpak bundle
-        run: |
-          flatpak-builder --user --force-clean --repo=flatpak-repo \
-            flatpak-build packaging/flatpak/io.github.rwnicholas.HikLens.yml
-          mkdir -p dist
-          flatpak build-bundle flatpak-repo \
-            "dist/HikLens-${VERSION}.flatpak" \
-            io.github.rwnicholas.HikLens stable
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-
-      - name: Upload Flatpak bundle
-        uses: actions/upload-artifact@v7
-        with:
-          name: HikLens-${{ needs.version.outputs.version }}-Flatpak
-          path: dist/HikLens-${{ needs.version.outputs.version }}.flatpak
-          if-no-files-found: error
-          compression-level: 0
+      - name: Run unit and widget tests
+        run: flutter test
 
   android:
-    name: Build Android APK
+    name: Build Android APK (rwStore)
     runs-on: ubuntu-24.04
-    needs: version
+    needs: [version, test]
     timeout-minutes: 30
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -107,20 +76,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Set Android version
-        env:
-          FALLBACK_TAG: ${{ needs.version.outputs.version }}
-        run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            TAG="${FALLBACK_TAG}"
-          fi
-          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
-          echo "VERSION_NAME=${TAG#v}" >> "$GITHUB_ENV"
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
 
       - name: Decode release keystore
         env:
@@ -133,38 +93,202 @@ jobs:
             echo "KEYSTORE_BASE64 not set; release APK will fall back to debug signing."
           fi
 
-      - name: Run unit tests and build release APK
-        working-directory: android
+      - name: Build release APK
         env:
+          VERSION_NAME: ${{ needs.version.outputs.version_name }}
+          VERSION_CODE: ${{ needs.version.outputs.version_code }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+        run: |
+          flutter pub get
+          flutter build apk --release \
+            --build-name="$VERSION_NAME" \
+            --build-number="$VERSION_CODE"
 
       - name: Package Android APK
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk \
-            "dist/HikLens-${RELEASE_TAG}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "dist/HikLens-${VERSION}.apk"
 
       - name: Upload Android APK
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: HikLens-${{ needs.version.outputs.version }}-Android
           path: dist/HikLens-${{ needs.version.outputs.version }}.apk
           if-no-files-found: error
           compression-level: 0
 
+  windows:
+    name: Build Windows x64 Portable
+    runs-on: windows-latest
+    needs: [version, test]
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Windows release
+        env:
+          VERSION_NAME: ${{ needs.version.outputs.version_name }}
+          VERSION_CODE: ${{ needs.version.outputs.version_code }}
+        run: |
+          flutter pub get
+          flutter build windows --release --build-name="$env:VERSION_NAME" --build-number="$env:VERSION_CODE"
+
+      - name: Package Windows ZIP
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "build/windows/x64/runner/Release/*" `
+            -DestinationPath "dist/HikLens-$($env:VERSION)-windows-x64.zip" -Force
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: HikLens-${{ needs.version.outputs.version }}-Windows
+          path: dist/HikLens-${{ needs.version.outputs.version }}-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  appimage:
+    name: Build Linux AppImage
+    runs-on: ubuntu-24.04
+    needs: [version, test]
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop & media_kit dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            libmpv-dev mpv librsvg2-bin make g++
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter Linux release
+        env:
+          VERSION_NAME: ${{ needs.version.outputs.version_name }}
+          VERSION_CODE: ${{ needs.version.outputs.version_code }}
+        run: |
+          flutter pub get
+          flutter build linux --release \
+            --build-name="$VERSION_NAME" \
+            --build-number="$VERSION_CODE"
+
+      - name: Build AppImage
+        run: ./packaging/appimage/build-appimage.sh
+
+      - name: Version AppImage
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: mv dist/HikLens-x86_64.AppImage "dist/HikLens-${VERSION}-x86_64.AppImage"
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: HikLens-${{ needs.version.outputs.version }}-AppImage
+          path: dist/HikLens-${{ needs.version.outputs.version }}-x86_64.AppImage
+          if-no-files-found: error
+          compression-level: 0
+
+  flatpak:
+    name: Build Linux Flatpak bundle
+    runs-on: ubuntu-24.04
+    needs: [version, test]
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop & Flatpak tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            libmpv-dev mpv flatpak flatpak-builder make g++
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter Linux release
+        env:
+          VERSION_NAME: ${{ needs.version.outputs.version_name }}
+          VERSION_CODE: ${{ needs.version.outputs.version_code }}
+        run: |
+          flutter pub get
+          flutter build linux --release \
+            --build-name="$VERSION_NAME" \
+            --build-number="$VERSION_CODE"
+
+      - name: Bundle libmpv into Flutter bundle for Flatpak
+        run: |
+          mkdir -p build/linux/x64/release/bundle/lib
+          MPV_SO="$(ldconfig -p | awk '/libmpv\.so\.2/{print $NF; exit}')"
+          if [ -n "$MPV_SO" ] && [ -f "$MPV_SO" ]; then
+            cp -L "$MPV_SO" build/linux/x64/release/bundle/lib/
+          fi
+
+      - name: Install Flathub runtime and SDK
+        run: |
+          flatpak remote-add --user --if-not-exists flathub \
+            https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --assumeyes flathub \
+            org.gnome.Platform//47 \
+            org.gnome.Sdk//47
+
+      - name: Build Flatpak bundle
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          flatpak-builder --user --force-clean --repo=flatpak-repo \
+            flatpak-build packaging/flatpak/io.github.rwnicholas.HikLens.yml
+          mkdir -p dist
+          flatpak build-bundle flatpak-repo \
+            "dist/HikLens-${VERSION}.flatpak" \
+            io.github.rwnicholas.HikLens stable
+
+      - name: Upload Flatpak bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: HikLens-${{ needs.version.outputs.version }}-Flatpak
+          path: dist/HikLens-${{ needs.version.outputs.version }}.flatpak
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-24.04
-    needs: [version, appimage, flatpak, android]
+    needs: [version, android, windows, appimage, flatpak]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     steps:
       - name: Download package artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v4
         with:
           pattern: HikLens-${{ needs.version.outputs.version }}-*
           path: release-assets
@@ -186,7 +310,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
@@ -197,8 +321,10 @@ jobs:
           AFTER: ${{ github.sha }}
         run: |
           paths=(
-            ':(glob)*.py'
-            'requirements.txt'
+            'lib/'
+            'linux/'
+            'pubspec.yaml'
+            'pubspec.lock'
             'hikvision-sdk/'
             ':(exclude)hikvision-sdk/README.md'
             'packaging/'

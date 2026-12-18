@@ -1,0 +1,32 @@
+name: hiklens
+description: "Unified cross-platform Hikvision DVR/NVR camera viewer for Windows, Linux, Steam Deck, Android, and iOS."
+publish_to: 'none'
+version: 1.0.0+10000
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  cupertino_icons: ^1.0.8
+  crypto: ^3.0.6
+  http: ^1.3.0
+  shared_preferences: ^2.5.3
+  path: ^1.9.1
+  path_provider: ^2.1.5
+  file_picker: ^10.1.2
+  url_launcher: ^6.3.1
+  window_manager: ^0.5.1
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
+  media_kit_libs_video: ^1.0.7
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

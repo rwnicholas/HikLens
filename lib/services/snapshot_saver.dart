@@ -1,0 +1,75 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+/// Saves snapshots to Android MediaStore (`Pictures/HikLens`) on Android and to
+/// the configured artifact directory (default `Pictures/HikLens`) on Desktop/iOS.
+class SnapshotSaver {
+  static const MethodChannel _androidChannel =
+      MethodChannel('io.github.rwnicholas.hiklens/media_store');
+
+  static Future<String> resolveArtifactDirectory(String configuredDir) async {
+    final trimmed = configuredDir.trim();
+    if (trimmed.isNotEmpty) {
+      return trimmed;
+    }
+
+    if (Platform.isLinux || Platform.isWindows || Platform.isMacOS) {
+      final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+      if (home != null && home.isNotEmpty) {
+        return p.join(home, 'Pictures', 'HikLens');
+      }
+    }
+    final docs = await getApplicationDocumentsDirectory();
+    return p.join(docs.path, 'HikLens');
+  }
+
+  static Future<String> saveImageBytes({
+    required int channel,
+    required Uint8List bytes,
+    required String extension,
+    int width = 0,
+    int height = 0,
+    String configuredDirectory = '',
+  }) async {
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final ts =
+        '${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}${two(now.second)}';
+    final dims = (width > 0 && height > 0) ? '_${width}x$height' : '';
+    final ext = extension.startsWith('.') ? extension.substring(1) : extension;
+    final fileName = 'cam${channel}_$ts$dims.$ext';
+
+    if (Platform.isAndroid) {
+      try {
+        final savedPath = await _androidChannel.invokeMethod<String>('saveImage', {
+          'fileName': fileName,
+          'mimeType': ext == 'png' ? 'image/png' : 'image/jpeg',
+          'bytes': bytes,
+        });
+        if (savedPath != null && savedPath.isNotEmpty) {
+          return savedPath;
+        }
+      } on MissingPluginException {
+        // Fallback for tests or non-Android environments.
+      }
+    }
+
+    final dirPath = await resolveArtifactDirectory(configuredDirectory);
+    final dir = Directory(dirPath);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final outFile = File(p.join(dir.path, fileName));
+    await outFile.writeAsBytes(bytes, flush: true);
+    return outFile.path;
+  }
+
+  static Future<Uint8List?> encodeUiImageAsPng(ui.Image image) async {
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    return byteData?.buffer.asUint8List();
+  }
+}
