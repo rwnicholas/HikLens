@@ -162,36 +162,44 @@ void main() {
       await _pumpUntilFound(tester, find.text('DVR & Stream Settings'));
 
       // 2. Fill mock DVR details and switch engine to HTTP for deterministic live frame test
-      await tester.enterText(
-        find.widgetWithText(TextField, 'DVR IP / Hostname'),
-        '127.0.0.1',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'HTTP Port'),
-        '${server.port}',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Username'),
-        'admin',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Password'),
-        'secret',
-      );
+      Future<void> enterField(String label, String value) async {
+        final field = find.widgetWithText(TextField, label);
+        await tester.ensureVisible(field);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.enterText(field, value);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      await enterField('DVR IP / Hostname', '127.0.0.1');
+      await enterField('HTTP Port', '${server.port}');
+      await enterField('Username', 'admin');
+      await enterField('Password', 'secret');
+
+      // Dismiss mobile soft keyboard so dialog chips and Save button are unobstructed
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump(const Duration(milliseconds: 250));
 
       final httpChip = find.widgetWithText(ChoiceChip, 'HTTP');
       await tester.ensureVisible(httpChip);
+      await tester.pump(const Duration(milliseconds: 200));
       await tester.tap(httpChip);
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 150));
 
       await tester.tap(find.text('Save'));
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 400));
 
       // 3. Verify real live tiles connect, decode 640x360 frames, and receive MOTION alert
       await _pumpUntilFound(tester, find.text('640x360'));
       await _pumpUntilFound(tester, find.text('MOTION'));
       expect(find.text('Cam 1'), findsOneWidget);
-      expect(find.text('Cam 4'), findsOneWidget);
+      // On narrow portrait phones GridView.builder lazily builds offscreen tiles,
+      // so verify Cam 4 is online via controller state (all 4 workers run live).
+      final onlineDeadline = DateTime.now().add(const Duration(seconds: 10));
+      while (DateTime.now().isBefore(onlineDeadline) &&
+          controller.tiles[4]?.isOnline != true) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(controller.tiles[4]?.isOnline, isTrue);
 
       // 4. Focus Cam 1, save a real snapshot to disk, and verify non-empty image file
       final isWide = tester.view.physicalSize.width / tester.view.devicePixelRatio >= 820;
@@ -231,7 +239,7 @@ void main() {
         await tester.tap(find.text('Cameras (4)'));
       } else {
         await tester.tap(find.byTooltip('More actions'));
-        await tester.pump(const Duration(milliseconds: 250));
+        await _pumpUntilFound(tester, find.text('Select Cameras'));
         await tester.tap(find.text('Select Cameras'));
       }
       await _pumpUntilFound(tester, find.text('Grid Cameras'));

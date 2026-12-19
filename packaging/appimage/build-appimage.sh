@@ -82,11 +82,11 @@ install -Dm644 "$DESKTOP_FILE" \
     "$APPDIR/io.github.rwnicholas.HikLens.desktop"
 install -Dm644 "$PROJECT_ROOT/packaging/io.github.rwnicholas.HikLens.appdata.xml" \
     "$APPDIR/usr/share/metainfo/io.github.rwnicholas.HikLens.appdata.xml"
-install -Dm644 "$PROJECT_ROOT/packaging/flatpak/io.github.rwnicholas.HikLens.svg" \
+install -Dm644 "$PROJECT_ROOT/packaging/flatpark/io.github.rwnicholas.HikLens.svg" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps/io.github.rwnicholas.HikLens.svg"
 if command -v rsvg-convert >/dev/null 2>&1; then
     rsvg-convert -w 256 -h 256 \
-        "$PROJECT_ROOT/packaging/flatpak/io.github.rwnicholas.HikLens.svg" \
+        "$PROJECT_ROOT/packaging/flatpark/io.github.rwnicholas.HikLens.svg" \
         -o "$APPDIR/.DirIcon"
 fi
 install -Dm644 "$PROJECT_ROOT/LICENSE" "$APPDIR/usr/share/licenses/hiklens/LICENSE"
@@ -114,7 +114,7 @@ fi
     --appdir "$APPDIR" \
     --custom-apprun "$APPRUN_FILE" \
     --desktop-file "$DESKTOP_FILE" \
-    --icon-file "$PROJECT_ROOT/packaging/flatpak/io.github.rwnicholas.HikLens.svg" \
+    --icon-file "$PROJECT_ROOT/packaging/flatpark/io.github.rwnicholas.HikLens.svg" \
     --exclude-library=libfontconfig.so.1 \
     --exclude-library=libfreetype.so.6 \
     --deploy-deps-only "$APPDIR/usr/lib/hiklens"

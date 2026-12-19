@@ -33,4 +33,4 @@ policy:
   proprietary: false
   dangerous_permissions: []
 upstream:
-  manifest: packaging/flatpak/io.github.rwnicholas.HikLens.yml
+  manifest: packaging/flatpark/io.github.rwnicholas.HikLens.yml

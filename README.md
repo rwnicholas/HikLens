@@ -52,8 +52,7 @@ flutter build apk --release --build-name=2.0.0 --build-number=20000
 On version tags (`v*`), [`.github/workflows/build-packages.yml`](./.github/workflows/build-packages.yml) builds and publishes:
 - **Android APK (`HikLens-v*.apk`)**: Configured for [**rwStore**](https://github.com/rwnicholas/rwStore/blob/main/PUBLISHING_GUIDE.md) (`applicationId = "io.github.rwnicholas.hiklens"`, SemVer `versionCode = major * 10000 + minor * 100 + patch`, persistent `KEYSTORE_BASE64` signing with debug fallback).
 - **Windows (`HikLens-v*-windows-x64.zip`)**: Portable x64 release bundle.
-- **Linux AppImage (`HikLens-v*-x86_64.AppImage`)** & **FlatPark** automatic update notification.
-- **Linux Flatpak (`HikLens-v*.flatpak`)**.
+- **Linux AppImage (`HikLens-v*-x86_64.AppImage`)** & **FlatPark** (`org.freedesktop.Platform//26.08` extra-data Flatpak, UI-verified in CI before release).
 
 ---
 
