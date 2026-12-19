@@ -226,6 +226,9 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
       if (platform is NativePlayer) {
         for (final entry in const {
           'rtsp-transport': 'tcp',
+          'demuxer-lavf-o': 'rtsp_transport=tcp',
+          'demuxer-lavf-analyzeduration': '1',
+          'demuxer-lavf-probesize': '65536',
           'network-timeout': '15',
           'hwdec': 'auto-safe',
         }.entries) {
@@ -457,12 +460,13 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
       timelineLabel = '00:00';
     }
 
-    final segmentList = Container(
-      decoration: BoxDecoration(
-        color: HikColors.background,
+    final segmentList = Material(
+      color: HikColors.background,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: HikColors.border),
+        side: const BorderSide(color: HikColors.border),
       ),
+      clipBehavior: Clip.antiAlias,
       child: _recordings.isEmpty
           ? const Center(
               child: Padding(
@@ -644,15 +648,18 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
               icon: const Icon(Icons.stop, size: 18),
               label: const Text('Stop'),
             ),
-            DropdownButton<double>(
-              value: _speed,
-              isDense: true,
-              items: const [0.25, 0.5, 1.0, 2.0, 4.0]
-                  .map((s) => DropdownMenuItem(value: s, child: Text('${s}x')))
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) unawaited(_setSpeed(v));
-              },
+            Tooltip(
+              message: 'Playback speed',
+              child: DropdownButton<double>(
+                value: _speed,
+                isDense: true,
+                items: const [0.25, 0.5, 1.0, 2.0, 4.0]
+                    .map((s) => DropdownMenuItem(value: s, child: Text('${s}x')))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) unawaited(_setSpeed(v));
+                },
+              ),
             ),
             OutlinedButton.icon(
               onPressed: _isPlaying ? _savePlaybackSnapshot : null,
@@ -687,6 +694,7 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.close),
+                    tooltip: 'Close recordings',
                     onPressed: () => Navigator.of(context).pop(),
                   ),
                 ],
@@ -709,22 +717,25 @@ class _RecordingsDialogState extends State<RecordingsDialog> {
                     },
                   ),
                   if (Platform.isLinux)
-                    DropdownButton<RecordingSource>(
-                      value: _searchMode,
-                      isDense: true,
-                      items: const [
-                        DropdownMenuItem(
-                          value: RecordingSource.isapi,
-                          child: Text('ISAPI / RTSP'),
-                        ),
-                        DropdownMenuItem(
-                          value: RecordingSource.sdk,
-                          child: Text('Hikvision SDK'),
-                        ),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setState(() => _searchMode = v);
-                      },
+                    Tooltip(
+                      message: 'Recording source',
+                      child: DropdownButton<RecordingSource>(
+                        value: _searchMode,
+                        isDense: true,
+                        items: const [
+                          DropdownMenuItem(
+                            value: RecordingSource.isapi,
+                            child: Text('ISAPI / RTSP'),
+                          ),
+                          DropdownMenuItem(
+                            value: RecordingSource.sdk,
+                            child: Text('Hikvision SDK'),
+                          ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _searchMode = v);
+                        },
+                      ),
                     ),
                   OutlinedButton.icon(
                     onPressed: () => _pickDateTime(isStart: true),

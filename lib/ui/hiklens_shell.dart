@@ -122,7 +122,7 @@ class _HikLensShellState extends State<HikLensShell> with WidgetsBindingObserver
   }
 
   Future<void> _handleRecordPress() async {
-    if (_ctrl.isRecording) {
+    if (_ctrl.isRecording || !_ctrl.config.isConfigured) {
       await _ctrl.toggleRecording();
       return;
     }

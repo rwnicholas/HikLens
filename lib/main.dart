@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'services/settings_repository.dart';
+import 'services/ui_automation_bridge.dart';
 import 'state/hiklens_controller.dart';
 import 'theme/hiklens_theme.dart';
 import 'ui/hiklens_shell.dart';
@@ -31,6 +32,7 @@ Future<void> main() async {
 
   final prefs = await SharedPreferences.getInstance();
   final controller = HikLensController(SettingsRepository(prefs));
+  await UiAutomationBridge.maybeStart(controller);
 
   runApp(HikLensApp(controller: controller));
 }

@@ -216,8 +216,24 @@ class HttpSnapshotWorker {
         bytes[7] == 0x0A;
   }
 
-  /// Fast JPEG SOF header dimension parser (avoids full software decode just to read WxH).
+  /// Fast header-only dimension parser for JPEG (SOF) and PNG (IHDR).
   static (int, int)? parseJpegDimensions(Uint8List bytes) {
+    // PNG IHDR header (bytes 16..23)
+    if (bytes.length >= 24 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      final width = (bytes[16] << 24) |
+          (bytes[17] << 16) |
+          (bytes[18] << 8) |
+          bytes[19];
+      final height = (bytes[20] << 24) |
+          (bytes[21] << 16) |
+          (bytes[22] << 8) |
+          bytes[23];
+      if (width > 0 && height > 0) return (width, height);
+    }
     if (bytes.length < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8) {
       return null;
     }

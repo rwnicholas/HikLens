@@ -91,6 +91,17 @@ if command -v rsvg-convert >/dev/null 2>&1; then
 fi
 install -Dm644 "$PROJECT_ROOT/LICENSE" "$APPDIR/usr/share/licenses/hiklens/LICENSE"
 
+# Bundle compiled GLib/GTK3 GSettings schemas so the AppImage runs cleanly
+# inside non-GNOME Flatpak runtimes such as FlatPark's org.freedesktop.Platform.
+if [ -f /usr/share/glib-2.0/schemas/gschemas.compiled ]; then
+    install -Dm644 /usr/share/glib-2.0/schemas/gschemas.compiled \
+        "$APPDIR/usr/share/glib-2.0/schemas/gschemas.compiled"
+elif command -v glib-compile-schemas >/dev/null 2>&1 && [ -d /usr/share/glib-2.0/schemas ]; then
+    install -d "$APPDIR/usr/share/glib-2.0/schemas"
+    cp -a /usr/share/glib-2.0/schemas/*.xml "$APPDIR/usr/share/glib-2.0/schemas/" 2>/dev/null || true
+    glib-compile-schemas "$APPDIR/usr/share/glib-2.0/schemas"
+fi
+
 # Explicitly copy libmpv.so.2 so linuxdeploy bundles libmpv and its transitive
 # dependencies (media_kit loads libmpv via dlopen rather than DT_NEEDED).
 MPV_SO="$(ldconfig -p | awk '/libmpv\.so\.2/{print $NF; exit}')"

@@ -46,6 +46,11 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Install libmpv & FFmpeg for live recorder integration test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpv2 ffmpeg
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -58,14 +63,14 @@ jobs:
       - name: Analyze
         run: flutter analyze
 
-      - name: Run unit and widget tests
+      - name: Run unit, integration, and widget tests
         run: flutter test
 
   android:
-    name: Build Android APK (rwStore)
+    name: Build & UI-Test Android APK (rwStore)
     runs-on: ubuntu-24.04
     needs: [version, test]
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -81,6 +86,26 @@ jobs:
         with:
           channel: stable
           cache: true
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Enable KVM for Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run real Android UI E2E test on Emulator (API 34)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: flutter test integration_test/app_e2e_test.dart -d emulator-5554
 
       - name: Decode release keystore
         env:
@@ -101,7 +126,6 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          flutter pub get
           flutter build apk --release \
             --build-name="$VERSION_NAME" \
             --build-number="$VERSION_CODE"
@@ -123,10 +147,10 @@ jobs:
           compression-level: 0
 
   windows:
-    name: Build Windows x64 Portable
+    name: Build & UI-Test Windows x64 Portable
     runs-on: windows-latest
     needs: [version, test]
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -137,12 +161,17 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Run real Windows UI E2E test
+        run: flutter test integration_test/app_e2e_test.dart -d windows
+
       - name: Build Windows release
         env:
           VERSION_NAME: ${{ needs.version.outputs.version_name }}
           VERSION_CODE: ${{ needs.version.outputs.version_code }}
         run: |
-          flutter pub get
           flutter build windows --release --build-name="$env:VERSION_NAME" --build-number="$env:VERSION_CODE"
 
       - name: Package Windows ZIP
@@ -163,7 +192,7 @@ jobs:
           compression-level: 0
 
   appimage:
-    name: Build Linux AppImage
+    name: Build & UI-Test Linux AppImage
     runs-on: ubuntu-24.04
     needs: [version, test]
     timeout-minutes: 45
@@ -171,13 +200,14 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install Linux desktop & media_kit dependencies
+      - name: Install Linux desktop, media_kit & Xvfb dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             clang cmake ninja-build pkg-config \
             libgtk-3-dev liblzma-dev libstdc++-12-dev \
-            libmpv-dev mpv librsvg2-bin make g++
+            libmpv-dev mpv librsvg2-bin make g++ \
+            xvfb xdotool imagemagick
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -185,12 +215,17 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Run real Linux UI E2E test
+        run: xvfb-run -a -s "-screen 0 1280x800x24" flutter test integration_test/app_e2e_test.dart -d linux
+
       - name: Build Flutter Linux release
         env:
           VERSION_NAME: ${{ needs.version.outputs.version_name }}
           VERSION_CODE: ${{ needs.version.outputs.version_code }}
         run: |
-          flutter pub get
           flutter build linux --release \
             --build-name="$VERSION_NAME" \
             --build-number="$VERSION_CODE"
@@ -211,8 +246,89 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  verify-flatpark:
+    name: Verify FlatPark Sandbox UI (org.freedesktop.Platform 26.08)
+    runs-on: ubuntu-24.04
+    needs: [version, appimage]
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download built AppImage
+        uses: actions/download-artifact@v4
+        with:
+          name: HikLens-${{ needs.version.outputs.version }}-AppImage
+          path: dist
+
+      - name: Install Flatpak & UI test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder xvfb xdotool imagemagick ffmpeg python3
+
+      - name: Install FlatPark target runtime (org.freedesktop.Platform 26.08)
+        run: |
+          flatpak remote-add --user --if-not-exists flathub \
+            https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --assumeyes flathub \
+            org.freedesktop.Platform//26.08 \
+            org.freedesktop.Sdk//26.08
+
+      - name: Build, install, and UI-test exact FlatPark extra-data Flatpak
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          APPIMAGE_FILE="$PWD/dist/HikLens-${VERSION}-x86_64.AppImage"
+          APPIMAGE_SHA="$(sha256sum "$APPIMAGE_FILE" | awk '{print $1}')"
+          APPIMAGE_SIZE="$(stat -c%s "$APPIMAGE_FILE")"
+
+          # Serve the freshly built AppImage locally so flatpak install runs the
+          # exact extra-data download + apply_extra.sh unpack flow as FlatPark.
+          python3 -m http.server 18099 --bind 127.0.0.1 --directory "$PWD/dist" >/tmp/appimage_http.log 2>&1 &
+          HTTP_PID=$!
+          trap "kill $HTTP_PID 2>/dev/null || true" EXIT
+          sleep 1
+
+          cp -a packaging/flatpark /tmp/flatpark-test
+          python3 - "$APPIMAGE_SHA" "$APPIMAGE_SIZE" "HikLens-${VERSION}-x86_64.AppImage" <<'PY'
+          import pathlib, re, sys
+          sha, size, fname = sys.argv[1], sys.argv[2], sys.argv[3]
+          manifest = pathlib.Path("/tmp/flatpark-test/io.github.rwnicholas.HikLens.yml")
+          text = manifest.read_text(encoding="utf-8")
+          replacement = (
+              "# BEGIN MANAGED EXTRA-DATA\n"
+              "      - type: extra-data\n"
+              "        filename: hiklens.AppImage\n"
+              "        only-arches:\n"
+              "          - x86_64\n"
+              f"        url: http://127.0.0.1:18099/{fname}\n"
+              f"        sha256: {sha}\n"
+              f"        size: {size}\n"
+              "      # END MANAGED EXTRA-DATA"
+          )
+          updated = re.sub(
+              r"# BEGIN MANAGED EXTRA-DATA[\s\S]*?# END MANAGED EXTRA-DATA",
+              replacement,
+              text,
+          )
+          manifest.write_text(updated, encoding="utf-8")
+          PY
+
+          flatpak-builder --user --install --force-clean /tmp/flatpark-build \
+            /tmp/flatpark-test/io.github.rwnicholas.HikLens.yml
+
+          ./packaging/test-flatpak-ui.sh io.github.rwnicholas.HikLens dist/flatpark-ui-screenshots
+
+      - name: Upload FlatPark UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlatPark-UI-Screenshots-${{ needs.version.outputs.version }}
+          path: dist/flatpark-ui-screenshots
+          if-no-files-found: ignore
+
   flatpak:
-    name: Build Linux Flatpak bundle
+    name: Build & UI-Test Linux Flatpak bundle
     runs-on: ubuntu-24.04
     needs: [version, test]
     timeout-minutes: 60
@@ -220,13 +336,14 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install Linux desktop & Flatpak tools
+      - name: Install Linux desktop, Flatpak & UI test tools
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             clang cmake ninja-build pkg-config \
             libgtk-3-dev liblzma-dev libstdc++-12-dev \
-            libmpv-dev mpv flatpak flatpak-builder make g++
+            libmpv-dev mpv flatpak flatpak-builder make g++ \
+            xvfb xdotool imagemagick ffmpeg
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -270,16 +387,27 @@ jobs:
             org.gnome.Platform//47 \
             org.gnome.Sdk//47
 
-      - name: Build Flatpak bundle
+      - name: Build, install, and UI-test Flatpak bundle
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          flatpak-builder --user --force-clean --repo=flatpak-repo \
+          flatpak-builder --user --install --force-clean --repo=flatpak-repo \
             flatpak-build packaging/flatpak/io.github.rwnicholas.HikLens.yml
+
+          ./packaging/test-flatpak-ui.sh io.github.rwnicholas.HikLens dist/flatpak-ui-screenshots
+
           mkdir -p dist
           flatpak build-bundle flatpak-repo \
             "dist/HikLens-${VERSION}.flatpak" \
             io.github.rwnicholas.HikLens stable
+
+      - name: Upload Flatpak UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flatpak-UI-Screenshots-${{ needs.version.outputs.version }}
+          path: dist/flatpak-ui-screenshots
+          if-no-files-found: ignore
 
       - name: Upload Flatpak bundle
         uses: actions/upload-artifact@v4
@@ -292,7 +420,7 @@ jobs:
   release:
     name: Create GitHub Release
     runs-on: ubuntu-24.04
-    needs: [version, android, windows, appimage, flatpak]
+    needs: [version, android, windows, appimage, verify-flatpark, flatpak]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write

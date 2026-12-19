@@ -97,6 +97,9 @@ class _RtspCameraViewState extends State<RtspCameraView> {
         await _setMpvPropertySafe(platform, 'aid', 'no');
         await _setMpvPropertySafe(platform, 'sid', 'no');
         await _setMpvPropertySafe(platform, 'rtsp-transport', 'tcp');
+        await _setMpvPropertySafe(platform, 'demuxer-lavf-o', 'rtsp_transport=tcp');
+        await _setMpvPropertySafe(platform, 'demuxer-lavf-analyzeduration', '1');
+        await _setMpvPropertySafe(platform, 'demuxer-lavf-probesize', '65536');
         await _setMpvPropertySafe(platform, 'network-timeout', '15');
         await _setMpvPropertySafe(platform, 'profile', 'low-latency');
         await _setMpvPropertySafe(platform, 'cache', 'no');

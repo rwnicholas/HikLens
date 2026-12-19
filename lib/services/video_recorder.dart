@@ -91,6 +91,11 @@ class MediaKitVideoRecorder {
       await setProp('vo', 'null');
       await setProp('ao', 'null');
       await setProp('rtsp-transport', 'tcp');
+      if (rtspUrl.toLowerCase().startsWith('rtsp://')) {
+        await setProp('demuxer-lavf-o', 'rtsp_transport=tcp');
+      }
+      await setProp('demuxer-lavf-analyzeduration', '1');
+      await setProp('demuxer-lavf-probesize', '65536');
       await setProp('network-timeout', '15');
       await setProp('cache', 'no');
       await setProp('stream-record', workingPath);
@@ -183,7 +188,8 @@ class MediaKitVideoRecorder {
     final file = File(workingPath);
     if (!await file.exists()) return null;
     final length = await file.length();
-    if (length == 0) {
+    // An empty MP4 header written by libmpv with zero video frames is ~347 bytes.
+    if (length < 1024) {
       try {
         await file.delete();
       } catch (_) {}

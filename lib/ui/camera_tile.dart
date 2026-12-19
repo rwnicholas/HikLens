@@ -242,7 +242,11 @@ class CameraTile extends StatelessWidget {
         filterQuality: FilterQuality.medium,
       );
       return isFocused
-          ? InteractiveViewer(minScale: 1, maxScale: 4, child: Center(child: img))
+          ? InteractiveViewer(
+              minScale: 1,
+              maxScale: 4,
+              child: SizedBox.expand(child: img),
+            )
           : img;
     }
 
@@ -260,7 +264,11 @@ class CameraTile extends StatelessWidget {
         ),
       );
       return isFocused
-          ? InteractiveViewer(minScale: 1, maxScale: 4, child: Center(child: img))
+          ? InteractiveViewer(
+              minScale: 1,
+              maxScale: 4,
+              child: SizedBox.expand(child: img),
+            )
           : img;
     }
 

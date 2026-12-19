@@ -227,6 +227,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     decoration: InputDecoration(
                       labelText: 'Password',
                       suffixIcon: IconButton(
+                        tooltip: 'Toggle password visibility',
                         icon: Icon(
                           _showPassword ? Icons.visibility_off : Icons.visibility,
                         ),
@@ -348,6 +349,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                         labelText: 'Streaming Verification Code',
                         hintText: 'Platform Access encryption key',
                         suffixIcon: IconButton(
+                          tooltip: 'Toggle verification code visibility',
                           icon: Icon(
                             _showVerification
                                 ? Icons.visibility_off

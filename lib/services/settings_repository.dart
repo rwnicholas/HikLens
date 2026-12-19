@@ -31,6 +31,9 @@ class SettingsRepository {
     final defaultIp = env['DVR_IP']?.trim().isNotEmpty == true
         ? env['DVR_IP']!.trim()
         : DvrConfig.defaultPlaceholderIp;
+    final defaultHttpPort = int.tryParse((env['DVR_HTTP_PORT'] ?? '').trim());
+    final defaultRtspPort = int.tryParse((env['DVR_RTSP_PORT'] ?? '').trim());
+    final defaultSdkPort = int.tryParse((env['DVR_SDK_PORT'] ?? '').trim());
     final defaultUser = env['DVR_USERNAME']?.trim() ?? '';
     final defaultPass = env['DVR_PASSWORD'] ?? '';
     final defaultCode = env['HIKVISION_STREAM_VERIFICATION_CODE'] ?? '';
@@ -47,9 +50,9 @@ class SettingsRepository {
 
     return DvrConfig(
       ip: (_prefs.getString(_keyIp) ?? defaultIp).trim(),
-      httpPort: clampPort(_prefs.getInt(_keyHttpPort), 80),
-      rtspPort: clampPort(_prefs.getInt(_keyRtspPort), 554),
-      sdkPort: clampPort(_prefs.getInt(_keySdkPort), 8000),
+      httpPort: clampPort(_prefs.getInt(_keyHttpPort) ?? defaultHttpPort, 80),
+      rtspPort: clampPort(_prefs.getInt(_keyRtspPort) ?? defaultRtspPort, 554),
+      sdkPort: clampPort(_prefs.getInt(_keySdkPort) ?? defaultSdkPort, 8000),
       username: (_prefs.getString(_keyUsername) ?? defaultUser).trim(),
       password: _prefs.getString(_keyPassword) ?? defaultPass,
       streamVerificationCode: _prefs.getString(_keyVerificationCode) ?? defaultCode,
@@ -71,7 +74,11 @@ class SettingsRepository {
   }
 
   ViewerSettings loadViewerSettings(List<int> configuredChannels) {
-    final defaultEngine = VideoEngine.rtsp;
+    final envEngine = (Platform.environment['HIKLENS_ENGINE'] ?? '').trim();
+    final defaultEngine = VideoEngine.fromStorageKey(
+      envEngine.isEmpty ? null : envEngine,
+      fallback: VideoEngine.rtsp,
+    );
     var engine = VideoEngine.fromStorageKey(
       _prefs.getString(_keyEngine),
       fallback: defaultEngine,

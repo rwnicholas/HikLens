@@ -1,9 +1,8 @@
 id: io.github.rwnicholas.HikLens
-# Upstream publishes a self-contained PyInstaller + linuxdeploy x86_64 AppImage
-# carrying its own Python 3.12, PySide6 (Qt 6 with both Wayland and XCB QPA
-# plugins) and pre-compiled hikvision_stream_helper binary. It needs only the
-# display, GL/VA-API, fontconfig, glib and FFmpeg stacks from
-# org.freedesktop.Platform 26.08.
+# Upstream publishes a self-contained Flutter + linuxdeploy x86_64 AppImage
+# carrying its own GTK3, libmpv (media_kit), compiled GSettings schemas, and
+# pre-compiled hikvision_stream_helper binary. It needs only the display,
+# GL/VA-API, fontconfig, and glib stacks from org.freedesktop.Platform 26.08.
 runtime: org.freedesktop.Platform
 runtime-version: "26.08"
 sdk: org.freedesktop.Sdk
@@ -13,8 +12,7 @@ build-options:
   no-debuginfo: true
 finish-args:
   - --share=ipc
-  # PySide6 (Qt 6) ships both libqwayland-generic.so and libqxcb.so in the
-  # AppImage, so native Wayland works with fallback-x11 for X11 / Gamescope.
+  # Flutter GTK3 supports both native Wayland and X11 via fallback-x11.
   - --socket=wayland
   - --socket=fallback-x11
   # Hardware-accelerated video decoding (VA-API) and rendering.
@@ -22,16 +20,12 @@ finish-args:
   # Connects to Hikvision DVR/NVR cameras over the local network (HTTP ISAPI,
   # RTSP, and optional HCNetSDK port 8000).
   - --share=network
-  # Snapshots and MP4 video recordings default to ~/Pictures/HikLens, and users
-  # commonly point the optional Hikvision Linux SDK directory at an extracted
-  # archive in ~/Downloads.
+  # Snapshots default to ~/Pictures/HikLens, MP4 recordings to ~/Videos/HikLens,
+  # and users commonly point the optional Hikvision Linux SDK directory at an
+  # extracted archive in ~/Downloads.
   - --filesystem=xdg-pictures
   - --filesystem=xdg-videos
   - --filesystem=xdg-download:ro
-  # Optional Steam Deck gamepad navigation (/dev/input/js*) and direct
-  # Non-Steam shortcut registration (xdg-data/Steam, ~/.steam) are left as
-  # opt-in overrides documented in the metainfo description; the app also falls
-  # back to the portal directory chooser when Steam's directory is not mounted.
 modules:
   - name: hiklens
     buildsystem: simple
@@ -48,9 +42,9 @@ modules:
         filename: appimage-tools.tar.xz
         only-arches:
           - x86_64
-        url: https://github.com/flatpark/prebuilt/releases/download/appimage-tools-v2/appimage-tools-appimage-tools-v2-fd-26.08-x86_64.tar.xz
-        sha256: 01ff0b363031060c3d9877bc61b026a1a7422308fd9e5cfda53cc24971b12304
-        size: 57220
+        url: https://github.com/flatpark/prebuilt/releases/download/appimage-tools-v3/appimage-tools-appimage-tools-v3-fd-26.08-x86_64.tar.xz
+        sha256: 2ad7847e871c2f7f24506ecf202ea971ab684aaa457e2f6a594f6bfac96f1297
+        size: 57508
       # BEGIN MANAGED EXTRA-DATA
       - type: extra-data
         filename: hiklens.AppImage
